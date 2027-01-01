@@ -25,6 +25,7 @@ import {
   floorExpPerHero,
   getDormCost,
   getTraitStatMult,
+  isHeroOnStrike,
 } from '../src/engine/stats';
 import { synthesizeHeroes } from '../src/engine/synthesis';
 import {
@@ -63,6 +64,8 @@ function createInitialState(): GameState {
     fallenRoster: [],
     inventory: [],
     activeCombatState: null,
+    activeExpeditionEvent: null,
+    pendingLobbyEvent: null,
     proceduralTraits: {},
     settings: { ...INITIAL_GAME_STATE.settings },
   };
@@ -81,8 +84,8 @@ function heroScore(hero: Hero): number {
   );
 }
 
-function selectBestParty(roster: Hero[]): string[] {
-  const alive = roster.filter((h) => h.status === 'ALIVE');
+function selectBestParty(roster: Hero[], currentDay = 1): string[] {
+  const alive = roster.filter((h) => h.status === 'ALIVE' && !isHeroOnStrike(h, currentDay));
   if (alive.length <= 4) return alive.map((h) => h.id);
 
   const selected: Hero[] = [];
@@ -511,6 +514,12 @@ function resolveCombatIntoState(
       ...hero,
       currentHp: unit.currentHp,
       morale: isVictory ? Math.min(100, unit.morale + 10) : unit.morale,
+      ...(unit.isAwakened
+        ? {
+            isAwakened: true,
+            awakeningPassiveId: unit.awakeningPassiveId ?? hero.awakeningPassiveId ?? null,
+          }
+        : {}),
     };
 
     if (isVictory && baseExp > 0) {
@@ -521,11 +530,12 @@ function resolveCombatIntoState(
         state.proceduralTraits,
       );
       updated = applyExpToHero(updated, Math.floor(baseExp * expMult));
-      const arch = ARCHETYPE_BY_ID[updated.archetypeId];
-      if (arch) {
-        const { maxHp } = computeHeroStats(updated, arch);
-        updated = { ...updated, currentHp: Math.min(maxHp, updated.currentHp) };
-      }
+    }
+
+    const arch = ARCHETYPE_BY_ID[updated.archetypeId];
+    if (arch) {
+      const { maxHp } = computeHeroStats(updated, arch);
+      updated = { ...updated, currentHp: Math.min(maxHp, updated.currentHp) };
     }
 
     nextActiveRoster.push(updated);

@@ -139,6 +139,9 @@ const HeroSchema = z.object({
   morale: z.number().int().min(0).max(100),
   traits: z.array(z.string().min(1)).min(1).max(2),
   isAnomaly: z.boolean().optional(),
+  isAwakened: z.boolean().optional(),
+  awakeningPassiveId: z.string().min(1).nullable().optional(),
+  strikeUntilDay: z.number().int().min(1).optional(),
   equipment: HeroEquipmentSchema.optional(),
   status: z.enum(['ALIVE', 'DEAD', 'SYNTHESIZED']),
   killCount: z.number().int().min(0),
@@ -150,6 +153,28 @@ const HeroSchema = z.object({
       locationLabel: z.string().min(1).optional(),
     })
     .optional(),
+});
+
+const LobbyDramaOutcomeSchema = z.object({
+  option: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  title: z.string().min(1),
+  description: z.string(),
+  goldDelta: z.number().int().optional(),
+  fallenHeroName: z.string().min(1).optional(),
+  equipmentFates: z.array(EquipmentFateSchema).optional(),
+  summaryTags: z.array(z.string()).optional(),
+});
+
+const LobbyDramaEventSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(['brawl', 'strike']),
+  day: z.number().int().min(1),
+  instigatorId: z.string().min(1),
+  targetId: z.string().min(1).optional(),
+  affectedHeroIds: z.array(z.string().min(1)),
+  title: z.string().min(1),
+  description: z.string(),
+  outcome: LobbyDramaOutcomeSchema.nullable().optional(),
 });
 
 const CombatUnitSnapshotSchema = z.object({
@@ -174,6 +199,13 @@ const CombatUnitSnapshotSchema = z.object({
   slowActionsLeft: z.number().int().min(0),
   tabahUsed: z.boolean(),
   killsInCombat: z.number().int().min(0).optional(),
+  bloodlustStacks: z.number().int().min(0).max(3).optional(),
+  ashenGraceUsed: z.boolean().optional(),
+  defBreakActionsLeft: z.number().int().min(0).optional(),
+  isAwakened: z.boolean().optional(),
+  awakeningPassiveId: z.string().min(1).nullable().optional(),
+  defierUsed: z.boolean().optional(),
+  awakenedThisCombat: z.boolean().optional(),
   enemyMechanic: z
     .enum(['CRUSHING_SLAM', 'POISON', 'ENEMY_HEAL', 'AOE_2_70PCT', 'WARDEN_PHASE2_AOE'])
     .optional(),
@@ -188,7 +220,7 @@ const CombatLogEntrySchema = z.object({
   id: z.string().min(1),
   turn: z.number().int().min(0),
   text: z.string(),
-  type: z.enum(['ATTACK', 'HEAL', 'DEATH', 'COMMAND', 'SYSTEM', 'DIALOGUE']),
+  type: z.enum(['ATTACK', 'HEAL', 'DEATH', 'COMMAND', 'SYSTEM', 'DIALOGUE', 'AWAKENING']),
 });
 
 const ActiveCombatStateSchema = z.object({
@@ -238,6 +270,7 @@ export const GameStateSchema = z.object({
   inventory: z.array(EquipmentItemSchema).optional(),
   activeCombatState: ActiveCombatStateSchema.nullable(),
   activeExpeditionEvent: ActiveExpeditionEventSchema.nullable().optional(),
+  pendingLobbyEvent: LobbyDramaEventSchema.nullable().optional(),
   proceduralTraits: z.record(z.string(), TraitDefinitionSchema).optional(),
   settings: z.object({
     combatSpeed: z.union([z.literal(1), z.literal(2)]),
@@ -281,6 +314,7 @@ export function extractGameState(state: GameState): GameState {
     inventory: state.inventory ?? [],
     activeCombatState: state.activeCombatState,
     activeExpeditionEvent: state.activeExpeditionEvent ?? null,
+    pendingLobbyEvent: state.pendingLobbyEvent ?? null,
     proceduralTraits: state.proceduralTraits ?? {},
     settings: { ...state.settings },
   };
@@ -355,6 +389,7 @@ export function decodeSave(raw: string): DecodeSaveResult {
         }
       : null,
     activeExpeditionEvent: rest.activeExpeditionEvent ?? null,
+    pendingLobbyEvent: rest.pendingLobbyEvent ?? null,
     proceduralTraits: rest.proceduralTraits ?? {},
   };
   return { ok: true, state };

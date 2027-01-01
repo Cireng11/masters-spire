@@ -1,6 +1,9 @@
-import { Shield, Sword } from 'lucide-react';
+import { Shield, Sparkles, Sword } from 'lucide-react';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
-import { MAX_LEVEL, computeHeroStats, expToNextLevel } from '../engine/stats';
+import { getAwakeningPassive } from '../data/awakenings';
+import { getUnique3StarPassive } from '../data/passives';
+import { MAX_LEVEL, computeHeroStats, expToNextLevel, isHeroOnStrike } from '../engine/stats';
+import { useGameStore } from '../store/useGameStore';
 import type { EquipmentTier, Hero } from '../types';
 import { HeroPortrait } from './HeroPortrait';
 
@@ -36,12 +39,26 @@ interface HeroCardProps {
   inParty?: boolean;
   selected?: boolean;
   badge?: string;
+  currentDay?: number;
   onClick?: () => void;
   action?: React.ReactNode;
 }
 
-export function HeroCard({ hero, inParty, selected, badge, onClick, action }: HeroCardProps) {
+export function HeroCard({
+  hero,
+  inParty,
+  selected,
+  badge,
+  currentDay,
+  onClick,
+  action,
+}: HeroCardProps) {
+  const storeDay = useGameStore((s) => s.dayCount);
+  const effectiveDay = currentDay ?? storeDay;
   const arch = ARCHETYPE_BY_ID[hero.archetypeId];
+  const uniquePassive = getUnique3StarPassive(hero.archetypeId);
+  const awakeningPassive = hero.isAwakened ? getAwakeningPassive(hero.awakeningPassiveId) : null;
+  const onStrike = isHeroOnStrike(hero, effectiveDay);
   const stats = arch
     ? computeHeroStats(hero, arch)
     : { maxHp: Math.max(1, hero.currentHp), atk: 0, def: 0, spd: 0 };
@@ -59,9 +76,11 @@ export function HeroCard({ hero, inParty, selected, badge, onClick, action }: He
       } ${
         selected
           ? 'border-[#C59B27] ring-1 ring-[#C59B27]'
-          : inParty
-            ? 'border-[#22C55E]/70'
-            : 'border-slate-700/80'
+          : hero.isAwakened
+            ? 'border-amber-400/80 ring-1 ring-fuchsia-500/50 shadow-[0_0_14px_rgba(245,158,11,0.18)]'
+            : inParty
+              ? 'border-[#22C55E]/70'
+              : 'border-slate-700/80'
       }`}
     >
       <div className="flex items-start gap-2.5">
@@ -86,8 +105,28 @@ export function HeroCard({ hero, inParty, selected, badge, onClick, action }: He
                 </span>
               </div>
             </div>
-            {(inParty || badge) && (
+            {(inParty || badge || hero.isAwakened || onStrike) && (
               <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                {hero.isAwakened && (
+                  <span
+                    className="rounded border border-amber-300/80 bg-gradient-to-r from-amber-500/25 via-fuchsia-500/25 to-amber-500/25 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200"
+                    title={
+                      awakeningPassive
+                        ? `AWAKENED (+15% Max HP & ATK) — ${awakeningPassive.name}: ${awakeningPassive.description}`
+                        : 'AWAKENED (+15% Max HP & ATK)'
+                    }
+                  >
+                    ✦ AWAKENED
+                  </span>
+                )}
+                {onStrike && (
+                  <span
+                    className="rounded border border-rose-500/80 bg-[#A61C3C]/30 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200"
+                    title={`Hero ini sedang mogok hingga Hari ${hero.strikeUntilDay} dan tidak bisa berangkat ekspedisi.`}
+                  >
+                    MOGOK
+                  </span>
+                )}
                 {inParty && (
                   <span className="rounded bg-[#22C55E]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#22C55E]">
                     PARTY
@@ -139,6 +178,32 @@ export function HeroCard({ hero, inParty, selected, badge, onClick, action }: He
           ))}
         </div>
       </div>
+
+      {(uniquePassive || awakeningPassive) && (
+        <div className="mt-2 space-y-1 text-[10px]">
+          {uniquePassive && (
+            <div
+              className="rounded border border-[#C59B27]/45 bg-[#C59B27]/10 px-2 py-1 text-amber-200"
+              title={`${uniquePassive.name}: ${uniquePassive.description}`}
+            >
+              <span className="font-extrabold text-[#C59B27]">★ {uniquePassive.name}:</span>{' '}
+              <span className="text-slate-200">{uniquePassive.shortDesc}</span>
+            </div>
+          )}
+          {awakeningPassive && (
+            <div
+              className="rounded border border-fuchsia-400/50 bg-gradient-to-r from-amber-500/15 via-fuchsia-500/15 to-amber-500/10 px-2 py-1 text-amber-100"
+              title={`${awakeningPassive.name}: ${awakeningPassive.description}`}
+            >
+              <span className="inline-flex items-center gap-1 font-extrabold text-amber-300">
+                <Sparkles className="h-2.5 w-2.5" />
+                {awakeningPassive.name}:
+              </span>{' '}
+              <span className="text-slate-200">{awakeningPassive.shortDesc}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {(hero.equipment?.weapon || hero.equipment?.armor) && (
         <div className="mt-2 grid grid-cols-2 gap-1 text-[10px]">

@@ -1,4 +1,5 @@
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import { AWAKENING_ATK_MULT, AWAKENING_HP_MULT } from '../data/awakenings';
 import { getTraitDefinitions } from '../data/traits';
 import type {
   Archetype,
@@ -30,12 +31,30 @@ export function computeHeroStats(hero: Hero, arch: Archetype) {
   const eqDef = (weapon?.bonusDef ?? 0) + (armor?.bonusDef ?? 0);
   const eqSpd = (weapon?.bonusSpd ?? 0) + (armor?.bonusSpd ?? 0);
 
+  const awakeHpMult = hero.isAwakened ? AWAKENING_HP_MULT : 1;
+  const awakeAtkMult = hero.isAwakened ? AWAKENING_ATK_MULT : 1;
+  const baseSpd = arch.baseSpd + Math.floor(lvOffset / 3) + (hero.rarity === 4 ? 1 : 0);
+  const phantomSpd =
+    hero.isAwakened && hero.awakeningPassiveId === 'phantom_tempo'
+      ? Math.round(baseSpd * 1.25)
+      : baseSpd;
+
   return {
-    maxHp: Math.round(arch.baseHp * promoteRatio * (1 + 0.12 * lvOffset)) + hero.synthBonusHp + eqHp,
-    atk: Math.round(arch.baseAtk * promoteRatio * (1 + 0.1 * lvOffset)) + hero.synthBonusAtk + eqAtk,
+    maxHp:
+      Math.round(arch.baseHp * promoteRatio * (1 + 0.12 * lvOffset) * awakeHpMult) +
+      hero.synthBonusHp +
+      eqHp,
+    atk:
+      Math.round(arch.baseAtk * promoteRatio * (1 + 0.1 * lvOffset) * awakeAtkMult) +
+      hero.synthBonusAtk +
+      eqAtk,
     def: Math.round(arch.baseDef * promoteRatio * (1 + 0.1 * lvOffset)) + eqDef,
-    spd: arch.baseSpd + Math.floor(lvOffset / 3) + (hero.rarity === 4 ? 1 : 0) + eqSpd,
+    spd: phantomSpd + eqSpd,
   };
+}
+
+export function isHeroOnStrike(hero: Pick<Hero, 'strikeUntilDay'>, currentDay: number): boolean {
+  return Boolean(hero.strikeUntilDay && currentDay < hero.strikeUntilDay);
 }
 
 export function totalCumulativeExp(level: number, currentExp: number): number {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Castle, Coins, Flame, FlaskConical, Gem, Skull, Volume2, VolumeX } from 'lucide-react';
 import { ExpeditionEventModal } from './components/ExpeditionEventModal';
+import { LobbyDramaModal } from './components/LobbyDramaModal';
 import { VictoryModal } from './components/VictoryModal';
 import { CombatArena } from './screens/CombatArena';
 import { FallenHall } from './screens/FallenHall';
@@ -144,6 +145,7 @@ export function App() {
 
       <VictoryModal open={victoryModalOpen} onClose={() => setVictoryModalOpen(false)} />
       <ExpeditionEventModal />
+      <LobbyDramaModal />
     </div>
   );
 }

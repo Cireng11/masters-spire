@@ -26,7 +26,7 @@ import {
   initGildedMimicCombatState,
   initRiftSovereignCombatState,
 } from './combatEngine';
-import { applyExpToHero, computeHeroStats, getTraitStatMult } from './stats';
+import { applyExpToHero, computeHeroStats, getTraitStatMult, isHeroOnStrike } from './stats';
 
 export type EncounterRollResult =
   | { kind: 'COMBAT' }
@@ -270,6 +270,9 @@ export function startExpeditionEncounter(
   if (state.activeExpeditionEvent) {
     return { ok: false, reason: 'Selesaikan event Reruntuhan Luar yang sedang aktif terlebih dahulu.' };
   }
+  if (state.pendingLobbyEvent) {
+    return { ok: false, reason: 'Selesaikan drama di Lobby terlebih dahulu.' };
+  }
 
   const zone = EXPEDITION_BY_ID[zoneId];
   if (!zone) {
@@ -289,6 +292,16 @@ export function startExpeditionEncounter(
 
   if (party.length === 0) {
     return { ok: false, reason: 'Pilih minimal 1 hero hidup ke dalam party.' };
+  }
+
+  const striking = party.filter((h) => isHeroOnStrike(h, state.dayCount));
+  if (striking.length > 0) {
+    const otherPartyId = state.activePartyId === 1 ? 2 : 1;
+    const names = striking.map((h) => h.name).join(', ');
+    return {
+      ok: false,
+      reason: `${names} sedang MOGOK hari ini! Ganti anggota party atau gunakan Party ${otherPartyId}.`,
+    };
   }
 
   const roll = rollExpeditionEncounter(rng);

@@ -1,4 +1,11 @@
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import {
+  AWAKENING_ATK_MULT,
+  AWAKENING_HP_MULT,
+  AWAKENING_REVIVE_HP_PCT,
+  DEATH_AWAKENING_CHANCE,
+  rollRandomAwakeningPassive,
+} from '../data/awakenings';
 import { EXPEDITION_BY_ID } from '../data/expeditions';
 import { FLOOR_BY_NUMBER, type FloorEnemySpec } from '../data/floors';
 import type {
@@ -110,6 +117,13 @@ function buildCombatUnits(
       poisonActionsLeft: 0,
       slowActionsLeft: 0,
       tabahUsed: false,
+      bloodlustStacks: 0,
+      ashenGraceUsed: false,
+      defBreakActionsLeft: 0,
+      isAwakened: Boolean(hero.isAwakened),
+      awakeningPassiveId: hero.awakeningPassiveId ?? null,
+      defierUsed: false,
+      awakenedThisCombat: false,
       equipmentEffects: equipmentEffects.length > 0 ? equipmentEffects : undefined,
     });
   });
@@ -435,6 +449,20 @@ function applyDamage(
   if (attacker.archetypeId === 'rusty_berserker' && attacker.currentHp / attacker.maxHp < 0.5) {
     passiveAtkMult *= 1.15;
   }
+  if (attacker.archetypeId === 'crimson_knight' && (attacker.bloodlustStacks ?? 0) > 0) {
+    passiveAtkMult *= 1 + Math.min(3, attacker.bloodlustStacks ?? 0) * 0.15;
+  }
+  if (
+    attacker.side === 'ALLY' &&
+    attacker.isAwakened &&
+    attacker.awakeningPassiveId === 'sovereigns_wrath'
+  ) {
+    const missingPct = Math.max(0, 1 - attacker.currentHp / attacker.maxHp);
+    const wrathStacks = Math.min(8, Math.floor(missingPct * 10));
+    if (wrathStacks > 0) {
+      passiveAtkMult *= 1 + wrathStacks * 0.08;
+    }
+  }
   if (attacker.archetypeId === 'mercenary_blade') bonusCrit += 0.1;
   if (attacker.archetypeId === 'novice_pyromancer') defIgnore += 0.15;
   if (hasEquipmentEffect(attacker, 'ARMOR_PIERCE_25')) defIgnore += 0.25;
@@ -451,8 +479,14 @@ function applyDamage(
     defender.side === 'ALLY' && state.defendActionsLeft > 0 && !ignoreDefendBuff
       ? 1 + defendBonusPct / 100
       : 1.0;
+  const defBreakMult = (defender.defBreakActionsLeft ?? 0) > 0 ? 0.8 : 1.0;
   const effectiveDef =
-    defender.def * defMorale.defMult * traitDefMod * defendMult * Math.max(0, 1 - defIgnore);
+    defender.def *
+    defMorale.defMult *
+    traitDefMod *
+    defendMult *
+    defBreakMult *
+    Math.max(0, 1 - defIgnore);
 
   const rawDamage = Math.max(1, Math.floor(effectiveAtk - effectiveDef * 0.5));
   const variance = 0.92 + rng() * 0.16;
@@ -464,6 +498,26 @@ function applyDamage(
   }
   if (hasEquipmentEffect(defender, 'BULWARK_AGGRO')) {
     finalDamage = Math.max(1, Math.round(finalDamage * 0.9));
+  }
+  // Aegis Paladin 3★ unique passive: Bastion of the Spire
+  if (defender.side === 'ALLY') {
+    const hasLivingAegis = state.units.some(
+      (u) => u.side === 'ALLY' && u.alive && u.archetypeId === 'aegis_paladin',
+    );
+    if (hasLivingAegis) {
+      finalDamage = Math.max(1, Math.round(finalDamage * 0.9));
+    }
+    if (defender.archetypeId === 'aegis_paladin' && rng() < 0.2) {
+      finalDamage = Math.max(1, Math.round(finalDamage * 0.65));
+      pushLog(
+        state,
+        `🛡️ ${defender.name} menahan serangan dengan Bastion of the Spire (-35% DMG)!`,
+        'SYSTEM',
+      );
+    }
+    if (defender.isAwakened && defender.awakeningPassiveId === 'spires_chosen') {
+      finalDamage = Math.max(1, Math.round(finalDamage * 0.8));
+    }
   }
   if (attacker.side === 'ALLY' && (defender.exposedActionsLeft ?? 0) > 0) {
     finalDamage = Math.max(1, Math.round(finalDamage * 1.15));
@@ -480,6 +534,15 @@ function applyDamage(
     const drain = Math.max(1, Math.round(finalDamage * 0.15));
     attacker.currentHp = Math.min(attacker.maxHp, attacker.currentHp + drain);
   }
+  if (
+    attacker.side === 'ALLY' &&
+    attacker.isAwakened &&
+    attacker.awakeningPassiveId === 'sovereigns_wrath' &&
+    attacker.alive
+  ) {
+    const drain = Math.max(1, Math.round(finalDamage * 0.15));
+    attacker.currentHp = Math.min(attacker.maxHp, attacker.currentHp + drain);
+  }
   if (hasEquipmentEffect(attacker, 'VAMPIRIC_10') && attacker.alive) {
     const drain = Math.max(1, Math.round(finalDamage * 0.1));
     attacker.currentHp = Math.min(attacker.maxHp, attacker.currentHp + drain);
@@ -490,7 +553,38 @@ function applyDamage(
   }
 
   handleFatalCheck(state, defender, attacker.name, rng, proceduralTraits, attacker);
+  checkSaintessAshenGrace(state, defender);
   return finalDamage;
+}
+
+function checkSaintessAshenGrace(state: ActiveCombatState, damagedUnit: CombatUnitSnapshot) {
+  if (
+    damagedUnit.side !== 'ALLY' ||
+    !damagedUnit.alive ||
+    damagedUnit.currentHp <= 0 ||
+    damagedUnit.currentHp / damagedUnit.maxHp >= 0.25
+  ) {
+    return;
+  }
+  const saintess = state.units.find(
+    (u) =>
+      u.side === 'ALLY' &&
+      u.alive &&
+      u.archetypeId === 'saintess_of_ash' &&
+      u.id !== damagedUnit.id &&
+      !u.ashenGraceUsed,
+  );
+  if (!saintess) return;
+
+  saintess.ashenGraceUsed = true;
+  const healAmt = Math.max(1, Math.round(damagedUnit.maxHp * 0.2));
+  damagedUnit.currentHp = Math.min(damagedUnit.maxHp, damagedUnit.currentHp + healAmt);
+  damagedUnit.morale = Math.min(100, damagedUnit.morale + 5);
+  pushLog(
+    state,
+    `🕊️ ${saintess.name} memicu Ashen Grace (Emergency Heal) ke ${damagedUnit.name} +${healAmt} HP & +5 Morale!`,
+    'HEAL',
+  );
 }
 
 function applyPercentMaxHpDamage(
@@ -503,7 +597,26 @@ function applyPercentMaxHpDamage(
   proceduralTraits?: Record<string, TraitDefinition>,
   countered = false,
 ): number {
-  const finalDamage = Math.max(1, Math.round(defender.maxHp * pct));
+  let finalDamage = Math.max(1, Math.round(defender.maxHp * pct));
+  if (defender.side === 'ALLY') {
+    const hasLivingAegis = state.units.some(
+      (u) => u.side === 'ALLY' && u.alive && u.archetypeId === 'aegis_paladin',
+    );
+    if (hasLivingAegis) {
+      finalDamage = Math.max(1, Math.round(finalDamage * 0.9));
+    }
+    if (defender.archetypeId === 'aegis_paladin' && rng() < 0.2) {
+      finalDamage = Math.max(1, Math.round(finalDamage * 0.65));
+      pushLog(
+        state,
+        `🛡️ ${defender.name} menahan ${skillName} dengan Bastion of the Spire (-35% DMG)!`,
+        'SYSTEM',
+      );
+    }
+    if (defender.isAwakened && defender.awakeningPassiveId === 'spires_chosen') {
+      finalDamage = Math.max(1, Math.round(finalDamage * 0.8));
+    }
+  }
   defender.currentHp -= finalDamage;
   pushLog(
     state,
@@ -513,6 +626,7 @@ function applyPercentMaxHpDamage(
     'ATTACK',
   );
   handleFatalCheck(state, defender, attacker.name, rng, proceduralTraits, attacker);
+  checkSaintessAshenGrace(state, defender);
   return finalDamage;
 }
 
@@ -526,6 +640,26 @@ function handleFatalCheck(
 ) {
   if (unit.currentHp > 0) return;
 
+  // Awakening passive: Defier of Fate (1x/battle survive with 15% Max HP + 150% ATK counter-attack)
+  if (
+    unit.side === 'ALLY' &&
+    unit.isAwakened &&
+    unit.awakeningPassiveId === 'defier_of_fate' &&
+    !unit.defierUsed
+  ) {
+    unit.defierUsed = true;
+    unit.currentHp = Math.max(1, Math.round(unit.maxHp * 0.15));
+    pushLog(
+      state,
+      `⚡ ${unit.name} memicu Defier of Fate! Selamat dengan ${unit.currentHp} HP dan melancarkan counter-attack!`,
+      'AWAKENING',
+    );
+    if (killerUnit && killerUnit.alive && killerUnit.side === 'ENEMY') {
+      applyDamage(state, unit, killerUnit, 1.5, rng, proceduralTraits);
+    }
+    return;
+  }
+
   if (
     unit.side === 'ALLY' &&
     !unit.tabahUsed &&
@@ -538,6 +672,23 @@ function handleFatalCheck(
     return;
   }
 
+  // Death Awakening: 2.5% pure luck (no pity), only for non-awakened allies
+  if (unit.side === 'ALLY' && !unit.isAwakened && rng() < DEATH_AWAKENING_CHANCE) {
+    const passive = rollRandomAwakeningPassive(rng);
+    unit.isAwakened = true;
+    unit.awakeningPassiveId = passive.id;
+    unit.awakenedThisCombat = true;
+    unit.maxHp = Math.round(unit.maxHp * AWAKENING_HP_MULT);
+    unit.atk = Math.round(unit.atk * AWAKENING_ATK_MULT);
+    if (passive.id === 'phantom_tempo') {
+      unit.spd = Math.round(unit.spd * 1.25);
+    }
+    unit.currentHp = Math.max(1, Math.round(unit.maxHp * AWAKENING_REVIVE_HP_PCT));
+    unit.morale = 100;
+    pushLog(state, `⚡ ${unit.name} MENOLAK MATI! AWAKENED — ${passive.name}!`, 'AWAKENING');
+    return;
+  }
+
   unit.currentHp = 0;
   unit.alive = false;
   pushLog(state, `${unit.name} gugur oleh ${killerName}!`, 'DEATH');
@@ -545,6 +696,18 @@ function handleFatalCheck(
   if (unit.side === 'ENEMY') {
     if (killerUnit && killerUnit.side === 'ALLY') {
       killerUnit.killsInCombat = (killerUnit.killsInCombat ?? 0) + 1;
+      // Crimson Knight 3★ unique passive: Bloodlust Momentum
+      if (killerUnit.archetypeId === 'crimson_knight' && killerUnit.alive) {
+        const nextStacks = Math.min(3, (killerUnit.bloodlustStacks ?? 0) + 1);
+        killerUnit.bloodlustStacks = nextStacks;
+        const healAmt = Math.max(1, Math.round(killerUnit.maxHp * 0.15));
+        killerUnit.currentHp = Math.min(killerUnit.maxHp, killerUnit.currentHp + healAmt);
+        pushLog(
+          state,
+          `🩸 ${killerUnit.name} memicu Bloodlust Momentum (Stack ${nextStacks}/3: +${nextStacks * 15}% ATK, +${healAmt} HP)!`,
+          'HEAL',
+        );
+      }
     }
     state.cp = Math.min(3, state.cp + 1);
     if (state.focusTargetEnemyId === unit.id) {
@@ -602,6 +765,7 @@ export function stepCombat(
     actor.currentHp -= poisonDmg;
     pushLog(state, `${actor.name} terkena racun (-${poisonDmg} HP).`, 'ATTACK');
     handleFatalCheck(state, actor, 'Racun', rng, proceduralTraits);
+    checkSaintessAshenGrace(state, actor);
     if (!actor.alive) {
       updateCombatStatus(state);
       return state;
@@ -626,6 +790,9 @@ export function stepCombat(
   }
 
   if (actor.slowActionsLeft > 0) actor.slowActionsLeft -= 1;
+  if ((actor.defBreakActionsLeft ?? 0) > 0) {
+    actor.defBreakActionsLeft = (actor.defBreakActionsLeft ?? 0) - 1;
+  }
   actor.ownActions += 1;
 
   const livingAllies = state.units.filter((u) => u.side === 'ALLY' && u.alive);
@@ -655,68 +822,128 @@ export function stepCombat(
       pushLog(state, `${actor.name} memulihkan diri +${heal} HP.`, 'HEAL');
     }
 
-    const focusEnemy =
-      !disobeys && state.focusTargetEnemyId
-        ? livingEnemies.find((e) => e.id === state.focusTargetEnemyId) ?? null
-        : null;
+    // Awakening passive: Spire's Chosen (+5% Max HP heal every own action, +1 CP every 4 own actions)
+    if (actor.isAwakened && actor.awakeningPassiveId === 'spires_chosen') {
+      const chosenHeal = Math.max(1, Math.round(actor.maxHp * 0.05));
+      if (actor.currentHp < actor.maxHp) {
+        actor.currentHp = Math.min(actor.maxHp, actor.currentHp + chosenHeal);
+        pushLog(state, `✦ ${actor.name} (Spire's Chosen) pulih +${chosenHeal} HP.`, 'HEAL');
+      }
+      if (actor.ownActions % 4 === 0) {
+        state.cp = Math.min(3, state.cp + 1);
+        pushLog(state, `✦ ${actor.name} (Spire's Chosen) memulihkan +1 CP!`, 'AWAKENING');
+      }
+    }
 
-    if (actor.role === 'HEALER') {
-      // Healer exception: ALWAYS heals living allies < 75% HP even during Fokus Serang
-      const injured = livingAllies
-        .filter((a) => a.currentHp / a.maxHp < 0.75)
-        .sort((a, b) => a.currentHp / a.maxHp - b.currentHp / b.maxHp);
+    const performAllyAction = (isExtraAction: boolean) => {
+      const curAllies = state.units.filter((u) => u.side === 'ALLY' && u.alive);
+      const curEnemies = state.units.filter((u) => u.side === 'ENEMY' && u.alive);
+      const focusEnemy =
+        !disobeys && state.focusTargetEnemyId
+          ? curEnemies.find((e) => e.id === state.focusTargetEnemyId) ?? null
+          : null;
 
-      if (injured.length > 0) {
-        const mult =
-          actor.archetypeId === 'cleric_of_dawn'
-            ? 1.8
-            : actor.archetypeId === 'saintess_of_ash'
-              ? 1.5
-              : 1.6;
-        const targets = actor.archetypeId === 'saintess_of_ash' ? injured.slice(0, 2) : [injured[0]];
-        const healAmt = Math.max(1, Math.round(actor.atk * mult));
-        for (const t of targets) {
-          t.currentHp = Math.min(t.maxHp, t.currentHp + healAmt);
-          if (actor.archetypeId === 'cleric_of_dawn') {
-            t.morale = Math.min(100, t.morale + 3);
+      if (actor.role === 'HEALER') {
+        // Healer exception: ALWAYS heals living allies < 75% HP even during Fokus Serang
+        const injured = curAllies
+          .filter((a) => a.currentHp / a.maxHp < 0.75)
+          .sort((a, b) => a.currentHp / a.maxHp - b.currentHp / b.maxHp);
+
+        if (injured.length > 0) {
+          const mult =
+            actor.archetypeId === 'cleric_of_dawn'
+              ? 1.8
+              : actor.archetypeId === 'saintess_of_ash'
+                ? 1.5
+                : 1.6;
+          const targets =
+            actor.archetypeId === 'saintess_of_ash' ? injured.slice(0, 2) : [injured[0]];
+          const healAmt = Math.max(1, Math.round(actor.atk * mult));
+          for (const t of targets) {
+            t.currentHp = Math.min(t.maxHp, t.currentHp + healAmt);
+            if (actor.archetypeId === 'cleric_of_dawn') {
+              t.morale = Math.min(100, t.morale + 3);
+            }
+            if (actor.archetypeId === 'saintess_of_ash') {
+              t.morale = Math.min(100, t.morale + 5);
+              pushLog(
+                state,
+                `✨ ${actor.name} menyembuhkan ${t.name} +${healAmt} HP (+5 Morale, Ashen Grace).`,
+                'HEAL',
+              );
+            } else {
+              pushLog(state, `${actor.name} menyembuhkan ${t.name} +${healAmt} HP.`, 'HEAL');
+            }
           }
-          pushLog(state, `${actor.name} menyembuhkan ${t.name} +${healAmt} HP.`, 'HEAL');
+        } else if (curEnemies.length > 0) {
+          const target =
+            focusEnemy ?? [...curEnemies].sort((a, b) => a.currentHp - b.currentHp)[0];
+          applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
         }
-      } else if (livingEnemies.length > 0) {
-        const target =
-          focusEnemy ?? [...livingEnemies].sort((a, b) => a.currentHp - b.currentHp)[0];
-        applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
-      }
-    } else if (livingEnemies.length > 0) {
-      if (actor.archetypeId === 'arcane_sovereign') {
-        const targets: CombatUnitSnapshot[] = [];
-        const pool = [...livingEnemies];
-        if (focusEnemy) {
-          targets.push(focusEnemy);
-          pool.splice(pool.indexOf(focusEnemy), 1);
-        }
-        while (targets.length < 2 && pool.length > 0) {
-          const idx = Math.floor(rng() * pool.length);
-          targets.push(pool.splice(idx, 1)[0]);
-        }
-        for (const t of targets) {
-          applyDamage(state, actor, t, 0.75, rng, proceduralTraits);
-        }
-      } else {
-        let target: CombatUnitSnapshot;
-        if (focusEnemy) {
-          target = focusEnemy;
-        } else if (actor.role === 'TANK') {
-          target = [...livingEnemies].sort((a, b) => a.slotIndex - b.slotIndex)[0];
-        } else if (actor.role === 'WARRIOR') {
-          target = [...livingEnemies].sort(
-            (a, b) => b.currentHp / b.maxHp - a.currentHp / a.maxHp,
-          )[0];
+      } else if (curEnemies.length > 0) {
+        if (actor.archetypeId === 'arcane_sovereign') {
+          // Arcane Sovereign 3★ unique passive: Sovereign's Ruin every 3rd own action (primary action)
+          if (!isExtraAction && actor.ownActions % 3 === 0) {
+            pushLog(
+              state,
+              `✨ ${actor.name} memicu Sovereign's Ruin — Arcane Burst AoE ke semua musuh (-20% DEF, 2 aksi)!`,
+              'SYSTEM',
+            );
+            for (const t of curEnemies) {
+              applyDamage(state, actor, t, 0.75, rng, proceduralTraits);
+              if (t.alive) {
+                t.defBreakActionsLeft = 2;
+              }
+            }
+          } else {
+            const targets: CombatUnitSnapshot[] = [];
+            const pool = [...curEnemies];
+            if (focusEnemy) {
+              targets.push(focusEnemy);
+              pool.splice(pool.indexOf(focusEnemy), 1);
+            }
+            while (targets.length < 2 && pool.length > 0) {
+              const idx = Math.floor(rng() * pool.length);
+              targets.push(pool.splice(idx, 1)[0]);
+            }
+            for (const t of targets) {
+              applyDamage(state, actor, t, 0.75, rng, proceduralTraits);
+            }
+          }
         } else {
-          target = [...livingEnemies].sort((a, b) => a.currentHp - b.currentHp)[0];
+          let target: CombatUnitSnapshot;
+          if (focusEnemy) {
+            target = focusEnemy;
+          } else if (actor.role === 'TANK') {
+            target = [...curEnemies].sort((a, b) => a.slotIndex - b.slotIndex)[0];
+          } else if (actor.role === 'WARRIOR') {
+            target = [...curEnemies].sort(
+              (a, b) => b.currentHp / b.maxHp - a.currentHp / a.maxHp,
+            )[0];
+          } else {
+            target = [...curEnemies].sort((a, b) => a.currentHp - b.currentHp)[0];
+          }
+          applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
         }
-        applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
       }
+    };
+
+    performAllyAction(false);
+
+    // Awakening passive: Phantom Tempo (25% chance to act/attack 2x in one turn)
+    if (
+      actor.alive &&
+      actor.isAwakened &&
+      actor.awakeningPassiveId === 'phantom_tempo' &&
+      state.units.some((u) => u.side === 'ENEMY' && u.alive) &&
+      rng() < 0.25
+    ) {
+      pushLog(
+        state,
+        `⚡ ${actor.name} memicu Phantom Tempo dan beraksi 2× berturut-turut!`,
+        'AWAKENING',
+      );
+      performAllyAction(true);
     }
 
     for (const enemy of state.units) {

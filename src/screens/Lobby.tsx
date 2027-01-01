@@ -26,6 +26,7 @@ import {
   computeHeroStats,
   floorExpPerHero,
   getDormCost,
+  isHeroOnStrike,
 } from '../engine/stats';
 import { POTION_SHOP_COST, useGameStore } from '../store/useGameStore';
 import type { Hero, PartyId } from '../types';
@@ -46,6 +47,7 @@ interface LobbyProps {
 }
 
 export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
+  const dayCount = useGameStore((s) => s.dayCount);
   const resources = useGameStore((s) => s.resources);
   const highestFloorCleared = useGameStore((s) => s.highestFloorCleared);
   const dormFreeVoucher = useGameStore((s) => s.dormFreeVoucher);
@@ -93,6 +95,16 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
     [parties, aliveRoster],
   );
   const partyHeroes = activePartyId === 1 ? party1Heroes : party2Heroes;
+  const party1Striking = useMemo(
+    () => party1Heroes.filter((h) => isHeroOnStrike(h, dayCount)),
+    [party1Heroes, dayCount],
+  );
+  const party2Striking = useMemo(
+    () => party2Heroes.filter((h) => isHeroOnStrike(h, dayCount)),
+    [party2Heroes, dayCount],
+  );
+  const activePartyStriking = activePartyId === 1 ? party1Striking : party2Striking;
+  const otherPartyId: PartyId = activePartyId === 1 ? 2 : 1;
   const party1Power = useMemo(() => computePartyPower(party1Heroes), [party1Heroes]);
   const party2Power = useMemo(() => computePartyPower(party2Heroes), [party2Heroes]);
   const activePartyPower = activePartyId === 1 ? party1Power : party2Power;
@@ -330,6 +342,7 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
               <div className="grid grid-cols-2 gap-2">
                 {([1, 2] as PartyId[]).map((pid) => {
                   const members = pid === 1 ? party1Heroes : party2Heroes;
+                  const strikingCount = (pid === 1 ? party1Striking : party2Striking).length;
                   const power = pid === 1 ? party1Power : party2Power;
                   const selected = activePartyId === pid;
                   return (
@@ -347,7 +360,14 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                       }`}
                     >
                       <div className="flex w-full items-center justify-between gap-1 text-xs font-bold">
-                        <span>Party {pid}</span>
+                        <span className="flex items-center gap-1.5">
+                          Party {pid}
+                          {strikingCount > 0 && (
+                            <span className="rounded bg-[#A61C3C]/35 px-1 py-0.5 text-[9px] font-extrabold text-rose-200">
+                              MOGOK
+                            </span>
+                          )}
+                        </span>
                         <span
                           className={
                             members.length === 0 ? 'text-rose-400' : 'text-[#22C55E]'
@@ -363,6 +383,19 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                   );
                 })}
               </div>
+              {activePartyStriking.length > 0 && (
+                <div className="mt-2 flex items-start gap-2 rounded border border-[#A61C3C]/80 bg-[#A61C3C]/20 px-2.5 py-2 text-[11px] text-rose-200">
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span>
+                    <span className="font-bold">
+                      {activePartyStriking.map((h) => h.name).join(', ')}
+                    </span>{' '}
+                    sedang <span className="font-extrabold">MOGOK</span> hari ini! Gunakan{' '}
+                    <span className="font-bold">Party {otherPartyId}</span> atau ganti anggota di
+                    Roster sebelum berangkat.
+                  </span>
+                </div>
+              )}
             </div>
 
             {expeditionTab === 'tower' ? (

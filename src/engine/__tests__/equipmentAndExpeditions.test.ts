@@ -184,10 +184,10 @@ describe('Equipment data, stats, and passive combat effects', () => {
     const afterPlain = stepCombat(sPlain, () => 0.5);
     const afterBulwark = stepCombat(sBulwark, () => 0.5);
 
-    const dmgPlain = 300 - afterPlain.units[0].currentHp; // 50 - 10 = 40
-    const dmgBulwark = 300 - afterBulwark.units[0].currentHp; // round(40 * 0.9) = 36
-    expect(dmgPlain).toBe(40);
-    expect(dmgBulwark).toBe(36);
+    const dmgPlain = 300 - afterPlain.units[0].currentHp; // 40 * 0.9 (Bastion of the Spire) = 36
+    const dmgBulwark = 300 - afterBulwark.units[0].currentHp; // round(40 * 0.9 * 0.9) = 32
+    expect(dmgPlain).toBe(36);
+    expect(dmgBulwark).toBe(32);
   });
 });
 

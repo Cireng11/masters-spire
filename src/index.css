@@ -99,6 +99,28 @@
   animation: panic-jitter 260ms ease-in-out infinite;
 }
 
+@keyframes awakening-flash {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.95), inset 0 0 24px rgba(251, 191, 36, 0.75);
+    border-color: #fde68a;
+  }
+  40% {
+    transform: scale(1.04);
+    box-shadow: 0 0 28px 6px rgba(251, 191, 36, 0.85), 0 0 42px 8px rgba(192, 132, 252, 0.55), inset 0 0 28px rgba(253, 224, 71, 0.55);
+    border-color: #fef08a;
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 12px 1px rgba(251, 191, 36, 0.35), inset 0 0 0 rgba(251, 191, 36, 0);
+    border-color: #fbbf24;
+  }
+}
+
+.animate-awakening-flash {
+  animation: awakening-flash 650ms ease-out;
+}
+
 .animate-float-indicator {
   animation: float-indicator 720ms ease-out forwards;
 }

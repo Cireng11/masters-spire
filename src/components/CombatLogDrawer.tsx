@@ -10,6 +10,8 @@ export function logColorClass(type: CombatLogEntry['type']): string {
       return 'text-[#22C55E]';
     case 'COMMAND':
       return 'text-[#C59B27] font-semibold';
+    case 'AWAKENING':
+      return 'text-amber-300 font-extrabold drop-shadow-[0_0_6px_rgba(251,191,36,0.55)]';
     case 'DIALOGUE':
       return 'text-amber-200 italic';
     case 'SYSTEM':

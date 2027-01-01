@@ -142,10 +142,37 @@ export interface Hero {
   morale: number; // 0–100 (default on recruit: 75)
   traits: string[]; // 1–2 Trait IDs (no duplicates, no TRAIT_CONFLICTS)
   isAnomaly?: boolean; // Future-proof Backlog v1.1
+  isAwakened?: boolean;
+  awakeningPassiveId?: string | null;
+  strikeUntilDay?: number;
   equipment?: HeroEquipment;
   status: 'ALIVE' | 'DEAD' | 'SYNTHESIZED';
   killCount: number;
   deathInfo?: { floor: number; killedBy: string; day: number; locationLabel?: string };
+}
+
+export type LobbyDramaType = 'brawl' | 'strike';
+
+export interface LobbyDramaOutcome {
+  option: 1 | 2 | 3;
+  title: string;
+  description: string;
+  goldDelta?: number;
+  fallenHeroName?: string;
+  equipmentFates?: EquipmentFate[];
+  summaryTags?: string[];
+}
+
+export interface LobbyDramaEvent {
+  id: string;
+  type: LobbyDramaType;
+  day: number;
+  instigatorId: string;
+  targetId?: string;
+  affectedHeroIds: string[];
+  title: string;
+  description: string;
+  outcome?: LobbyDramaOutcome | null;
 }
 
 export type EnemyClass = 'MELEE' | 'RANGED' | 'BOSS';
@@ -178,6 +205,13 @@ export interface CombatUnitSnapshot {
   slowActionsLeft: number;
   tabahUsed: boolean;
   killsInCombat?: number;
+  bloodlustStacks?: number;
+  ashenGraceUsed?: boolean;
+  defBreakActionsLeft?: number;
+  isAwakened?: boolean;
+  awakeningPassiveId?: string | null;
+  defierUsed?: boolean;
+  awakenedThisCombat?: boolean;
   enemyMechanic?: EnemyMechanic;
   equipmentEffects?: EquipmentEffect[];
   isCharging?: boolean;
@@ -190,7 +224,7 @@ export interface CombatLogEntry {
   id: string;
   turn: number;
   text: string;
-  type: 'ATTACK' | 'HEAL' | 'DEATH' | 'COMMAND' | 'SYSTEM' | 'DIALOGUE';
+  type: 'ATTACK' | 'HEAL' | 'DEATH' | 'COMMAND' | 'SYSTEM' | 'DIALOGUE' | 'AWAKENING';
 }
 
 export interface ActiveCombatState {
@@ -230,6 +264,7 @@ export interface GameState {
   inventory?: EquipmentItem[];
   activeCombatState: ActiveCombatState | null;
   activeExpeditionEvent?: ActiveExpeditionEvent | null;
+  pendingLobbyEvent?: LobbyDramaEvent | null;
   proceduralTraits?: Record<string, TraitDefinition>; // Backlog v1.1 save-safe map
   settings: { combatSpeed: 1 | 2; soundEnabled: boolean };
 }
@@ -249,6 +284,7 @@ export const INITIAL_GAME_STATE: GameState = {
   inventory: [],
   activeCombatState: null,
   activeExpeditionEvent: null,
+  pendingLobbyEvent: null,
   proceduralTraits: {},
   settings: { combatSpeed: 1, soundEnabled: true },
 };

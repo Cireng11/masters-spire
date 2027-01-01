@@ -30,6 +30,11 @@ import {
   type SummonResult,
 } from '../engine/gachaEngine';
 import {
+  findStrikingPartyHeroes,
+  maybeTriggerLobbyDrama,
+  resolveLobbyDramaChoice,
+} from '../engine/lobbyDramaEngine';
+import {
   MAX_LEVEL,
   applyExpToHero,
   canUseDorm,
@@ -53,6 +58,8 @@ import {
   type ExpeditionEventOutcome,
   type GameState,
   type Hero,
+  type LobbyDramaEvent,
+  type LobbyDramaOutcome,
   type Parties,
   type PartyId,
 } from '../types';
@@ -97,6 +104,7 @@ function cloneInitialState(): GameState {
     inventory: [],
     activeCombatState: null,
     activeExpeditionEvent: null,
+    pendingLobbyEvent: null,
     proceduralTraits: {},
     settings: { ...INITIAL_GAME_STATE.settings },
   };
@@ -138,10 +146,20 @@ export interface GameStore extends GameState {
   // Lobby facilities
   summon: (count: 1 | 5, rng?: () => number) => SummonResult;
   emergencyRecruit: (rng?: () => number) => SummonResult;
-  trainHero: (heroId: string) => ActionResult<{ expGained: number; goldCost: number }>;
+  trainHero: (
+    heroId: string,
+    rng?: () => number,
+  ) => ActionResult<{ expGained: number; goldCost: number }>;
   synthesize: (mainHeroId: string, fodderIds: string[]) => SynthesisResult;
   restAtDorm: () => ActionResult<{ goldCost: number; usedVoucher: boolean }>;
   buyPotion: () => ActionResult<{ goldCost: number; potions: number }>;
+
+  // Lobby Drama events
+  resolveLobbyDrama: (
+    option: 1 | 2 | 3,
+    rng?: () => number,
+  ) => ActionResult<{ outcome: LobbyDramaOutcome }>;
+  dismissLobbyDrama: () => void;
 
   // Combat & Anti-F5 persistence
   startFloor: (floor: number) => ActionResult<{ combat: ActiveCombatState }>;
@@ -160,7 +178,7 @@ export interface GameStore extends GameState {
     triggeredCombat?: ActiveCombatState;
     outcome?: ExpeditionEventOutcome;
   }>;
-  dismissExpeditionEvent: () => void;
+  dismissExpeditionEvent: (rng?: () => number) => void;
   stepCombatAction: (rng?: () => number) => ActionResult<{ combat: ActiveCombatState }>;
   executeMasterCommand: (cmd: MasterCommand, rng?: () => number) => CommandResult;
   resolveCombat: (rng?: () => number) => ActionResult<{ summary: ResolveCombatSummary }>;
@@ -499,10 +517,13 @@ export const useGameStore = create<GameStore>()(
         return res;
       },
 
-      trainHero: (heroId) => {
+      trainHero: (heroId, rng) => {
         const state = get();
         if (state.activeCombatState) {
           return { ok: false, reason: 'Tidak bisa latihan saat bertarung.' };
+        }
+        if (state.pendingLobbyEvent) {
+          return { ok: false, reason: 'Selesaikan drama di Lobby terlebih dahulu.' };
         }
         const hero = state.activeRoster.find((h) => h.id === heroId && h.status === 'ALIVE');
         if (!hero) {
@@ -526,13 +547,24 @@ export const useGameStore = create<GameStore>()(
           updatedHero = { ...updatedHero, currentHp: Math.min(maxHp, updatedHero.currentHp) };
         }
 
-        set({
-          dayCount: state.dayCount + 1,
+        const nextRoster = state.activeRoster.map((h) => (h.id === heroId ? updatedHero : h));
+        const nextDay = state.dayCount + 1;
+        const snapshotForDrama: GameState = {
+          ...extractGameState(state),
+          dayCount: nextDay,
           resources: {
             ...state.resources,
             gold: state.resources.gold - goldCost,
           },
-          activeRoster: state.activeRoster.map((h) => (h.id === heroId ? updatedHero : h)),
+          activeRoster: nextRoster,
+        };
+        const triggeredDrama: LobbyDramaEvent | null = maybeTriggerLobbyDrama(snapshotForDrama, rng);
+
+        set({
+          dayCount: nextDay,
+          resources: snapshotForDrama.resources,
+          activeRoster: nextRoster,
+          pendingLobbyEvent: triggeredDrama,
         });
 
         return { ok: true, expGained, goldCost };
@@ -613,6 +645,25 @@ export const useGameStore = create<GameStore>()(
         return { ok: true, goldCost: POTION_SHOP_COST, potions: nextPotions };
       },
 
+      resolveLobbyDrama: (option, rng) => {
+        const state = get();
+        const res = resolveLobbyDramaChoice(extractGameState(state), option, rng);
+        if (!res.ok) return res;
+        set({
+          resources: res.nextState.resources,
+          activeRoster: res.nextState.activeRoster,
+          parties: res.nextState.parties,
+          fallenRoster: res.nextState.fallenRoster,
+          inventory: res.nextState.inventory ?? state.inventory ?? [],
+          pendingLobbyEvent: res.nextState.pendingLobbyEvent ?? null,
+        });
+        return { ok: true, outcome: res.outcome };
+      },
+
+      dismissLobbyDrama: () => {
+        set({ pendingLobbyEvent: null });
+      },
+
       startFloor: (floor) => {
         const state = get();
         if (state.activeCombatState) {
@@ -620,6 +671,9 @@ export const useGameStore = create<GameStore>()(
         }
         if (state.activeExpeditionEvent) {
           return { ok: false, reason: 'Selesaikan event Reruntuhan Luar terlebih dahulu.' };
+        }
+        if (state.pendingLobbyEvent) {
+          return { ok: false, reason: 'Selesaikan drama di Lobby terlebih dahulu.' };
         }
         const floorDef = FLOOR_BY_NUMBER[floor];
         if (!floorDef) {
@@ -635,6 +689,16 @@ export const useGameStore = create<GameStore>()(
 
         if (party.length === 0) {
           return { ok: false, reason: 'Pilih minimal 1 hero hidup ke dalam party.' };
+        }
+
+        const striking = findStrikingPartyHeroes(state);
+        if (striking.length > 0) {
+          const otherPartyId = state.activePartyId === 1 ? 2 : 1;
+          const names = striking.map((h) => h.name).join(', ');
+          return {
+            ok: false,
+            reason: `${names} sedang MOGOK hari ini! Ganti anggota party atau gunakan Party ${otherPartyId}.`,
+          };
         }
 
         const isFirstClear = floor > state.highestFloorCleared;
@@ -689,8 +753,17 @@ export const useGameStore = create<GameStore>()(
         };
       },
 
-      dismissExpeditionEvent: () => {
-        set({ activeExpeditionEvent: null });
+      dismissExpeditionEvent: (rng) => {
+        const state = get();
+        const snapshot: GameState = {
+          ...extractGameState(state),
+          activeExpeditionEvent: null,
+        };
+        const triggeredDrama = maybeTriggerLobbyDrama(snapshot, rng);
+        set({
+          activeExpeditionEvent: null,
+          pendingLobbyEvent: state.pendingLobbyEvent ?? triggeredDrama,
+        });
       },
 
       stepCombatAction: (rng) => {
@@ -797,6 +870,12 @@ export const useGameStore = create<GameStore>()(
             currentHp: unit.currentHp,
             morale: isVictory ? Math.min(100, unit.morale + 10) : unit.morale,
             killCount: hero.killCount + (unit.killsInCombat ?? 0),
+            ...(unit.isAwakened
+              ? {
+                  isAwakened: true,
+                  awakeningPassiveId: unit.awakeningPassiveId ?? hero.awakeningPassiveId ?? null,
+                }
+              : {}),
           };
 
           if ((isVictory || isEscaped) && baseExp > 0) {
@@ -807,11 +886,12 @@ export const useGameStore = create<GameStore>()(
               state.proceduralTraits,
             );
             updated = applyExpToHero(updated, Math.floor(baseExp * expMult));
-            const arch = ARCHETYPE_BY_ID[updated.archetypeId];
-            if (arch) {
-              const { maxHp } = computeHeroStats(updated, arch);
-              updated = { ...updated, currentHp: Math.min(maxHp, updated.currentHp) };
-            }
+          }
+
+          const arch = ARCHETYPE_BY_ID[updated.archetypeId];
+          if (arch) {
+            const { maxHp } = computeHeroStats(updated, arch);
+            updated = { ...updated, currentHp: Math.min(maxHp, updated.currentHp) };
           }
 
           nextActiveRoster.push(updated);
@@ -839,7 +919,8 @@ export const useGameStore = create<GameStore>()(
         const voucherGranted =
           !zone && isVictory && combat.isFirstClear && combat.floor === 5;
 
-        set({
+        const postCombatSnapshot: GameState = {
+          ...extractGameState(state),
           resources: {
             ...state.resources,
             gold: state.resources.gold + goldGained,
@@ -853,6 +934,20 @@ export const useGameStore = create<GameStore>()(
           fallenRoster: [...state.fallenRoster, ...newlyFallen],
           inventory: nextInventory,
           activeCombatState: null,
+        };
+        const triggeredDrama = maybeTriggerLobbyDrama(postCombatSnapshot, rng);
+
+        set({
+          resources: postCombatSnapshot.resources,
+          potions: postCombatSnapshot.potions,
+          highestFloorCleared: nextHighestFloor,
+          dormFreeVoucher: postCombatSnapshot.dormFreeVoucher,
+          activeRoster: nextActiveRoster,
+          parties: nextParties,
+          fallenRoster: postCombatSnapshot.fallenRoster,
+          inventory: nextInventory,
+          activeCombatState: null,
+          pendingLobbyEvent: state.pendingLobbyEvent ?? triggeredDrama,
         });
 
         return {

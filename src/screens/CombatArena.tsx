@@ -16,6 +16,7 @@ import { EnemyPortrait } from '../components/EnemyPortrait';
 import { moraleZone, rarityColor, rarityStars } from '../components/HeroCard';
 import { HeroPortrait } from '../components/HeroPortrait';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import { getAwakeningPassive } from '../data/awakenings';
 import {
   EQUIPMENT_EFFECT_META,
   EQUIPMENT_TIER_LABEL,
@@ -31,12 +32,12 @@ import type { CombatUnitSnapshot, Hero, Role } from '../types';
 import { soundManager } from '../utils/soundManager';
 
 type TargetMode = null | 'FOCUS' | 'POTION';
-type UnitFx = 'hit' | 'crit' | 'heal';
+type UnitFx = 'hit' | 'crit' | 'heal' | 'awakening';
 
 interface FloatingIndicator {
   id: number;
   text: string;
-  tone: 'hit' | 'crit' | 'heal' | 'stun';
+  tone: 'hit' | 'crit' | 'heal' | 'stun' | 'awakening';
 }
 
 interface CombatArenaProps {
@@ -48,6 +49,7 @@ function roleShort(role: string): string {
 }
 
 function unitFxClass(fx?: UnitFx): string {
+  if (fx === 'awakening') return 'animate-awakening-flash';
   if (fx === 'crit') return 'animate-crit-pop';
   if (fx === 'hit') return 'animate-hit-shake';
   if (fx === 'heal') return 'animate-heal-pulse';
@@ -56,6 +58,8 @@ function unitFxClass(fx?: UnitFx): string {
 
 function indicatorToneClass(tone: FloatingIndicator['tone']): string {
   switch (tone) {
+    case 'awakening':
+      return 'text-amber-200 drop-shadow-[0_1px_8px_rgba(251,191,36,0.95)] text-xs lg:text-sm';
     case 'crit':
       return 'text-amber-300 drop-shadow-[0_1px_4px_rgba(251,191,36,0.85)] text-xs lg:text-sm';
     case 'hit':
@@ -104,7 +108,9 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
   const [indicators, setIndicators] = useState<Record<string, FloatingIndicator[]>>({});
   const [dialogue, setDialogue] = useState<ResolvedDialogue | null>(null);
 
-  const prevUnitsRef = useRef<Record<string, { hp: number; alive: boolean; stun: number }>>({});
+  const prevUnitsRef = useRef<
+    Record<string, { hp: number; alive: boolean; stun: number; awakened: boolean }>
+  >({});
   const lastLogIdRef = useRef<string | null>(null);
   const indicatorSeqRef = useRef(0);
   const indicatorTimersRef = useRef<number[]>([]);
@@ -142,7 +148,15 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
       );
     }
     prevUnitsRef.current = Object.fromEntries(
-      combat.units.map((u) => [u.id, { hp: u.currentHp, alive: u.alive, stun: u.stunActionsLeft }]),
+      combat.units.map((u) => [
+        u.id,
+        {
+          hp: u.currentHp,
+          alive: u.alive,
+          stun: u.stunActionsLeft,
+          awakened: Boolean(u.isAwakened),
+        },
+      ]),
     );
     lastLogIdRef.current = combat.logs[combat.logs.length - 1]?.id ?? null;
     prevStatusRef.current = combat.status ?? 'ONGOING';
@@ -202,13 +216,18 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
     let hadHit = false;
     let hadCrit = false;
     let hadHeal = false;
+    let hadAwakening = false;
     let deadAllyName: string | null = null;
     let lowHpAlly: CombatUnitSnapshot | null = null;
 
     for (const u of combat.units) {
       const old = prev[u.id];
       if (old) {
-        if (u.currentHp < old.hp) {
+        if (!old.awakened && u.isAwakened) {
+          nextFx[u.id] = 'awakening';
+          pushIndicator(u.id, '⚡ AWAKENED!', 'awakening');
+          hadAwakening = true;
+        } else if (u.currentHp < old.hp) {
           const dmg = old.hp - u.currentHp;
           const isCrit = critTargetNames.has(u.name);
           nextFx[u.id] = isCrit ? 'crit' : 'hit';
@@ -235,10 +254,17 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
       if (critAttackerNames.has(u.name) && !nextFx[u.id]) {
         nextFx[u.id] = 'crit';
       }
-      prev[u.id] = { hp: u.currentHp, alive: u.alive, stun: u.stunActionsLeft };
+      prev[u.id] = {
+        hp: u.currentHp,
+        alive: u.alive,
+        stun: u.stunActionsLeft,
+        awakened: Boolean(u.isAwakened),
+      };
     }
 
-    if (deadAllyName) {
+    if (hadAwakening) {
+      soundManager.play('gachaEpic');
+    } else if (deadAllyName) {
       soundManager.play('death');
       const survivor = combat.units.find((u) => u.side === 'ALLY' && u.alive);
       const killer = combat.units.find((u) => u.side === 'ENEMY' && u.alive);
@@ -703,6 +729,11 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                               SLOW ({enemy.slowActionsLeft})
                             </span>
                           )}
+                          {(enemy.defBreakActionsLeft ?? 0) > 0 && (
+                            <span className="rounded border border-fuchsia-400/70 bg-fuchsia-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-fuchsia-200">
+                              DEF -20% ({enemy.defBreakActionsLeft})
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -740,6 +771,9 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
               const selectable = targetMode === 'POTION' && ally.alive;
               const fx = fxMap[ally.id];
               const unitIndicators = indicators[ally.id];
+              const awakeningPassive = ally.isAwakened
+                ? getAwakeningPassive(ally.awakeningPassiveId)
+                : null;
 
               return (
                 <button
@@ -752,7 +786,9 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                       ? 'border-[#A61C3C]/50 bg-[#0B0F19]/60 opacity-50'
                       : selectable
                         ? 'cursor-pointer border-[#22C55E] bg-[#22C55E]/15 ring-1 ring-[#22C55E]'
-                        : 'border-slate-700/80 bg-[#0B0F19]'
+                        : ally.isAwakened
+                          ? 'border-amber-400/80 bg-[#0B0F19] ring-1 ring-fuchsia-500/50 shadow-[0_0_12px_rgba(245,158,11,0.18)]'
+                          : 'border-slate-700/80 bg-[#0B0F19]'
                   } ${unitFxClass(fx)}`}
                 >
                   {unitIndicators && unitIndicators.length > 0 && (
@@ -785,6 +821,18 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                           {heroMeta && (
                             <span className={`shrink-0 text-[10px] ${rarityColor(heroMeta.rarity)}`}>
                               {rarityStars(heroMeta.rarity)}
+                            </span>
+                          )}
+                          {ally.isAwakened && (
+                            <span
+                              className="shrink-0 rounded border border-amber-300/80 bg-gradient-to-r from-amber-500/25 via-fuchsia-500/25 to-amber-500/25 px-1 py-0.5 text-[9px] font-extrabold text-amber-200"
+                              title={
+                                awakeningPassive
+                                  ? `AWAKENED — ${awakeningPassive.name}: ${awakeningPassive.description}`
+                                  : 'AWAKENED'
+                              }
+                            >
+                              ✦ AWAKENED
                             </span>
                           )}
                         </div>
@@ -841,6 +889,19 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                     {ally.poisonActionsLeft > 0 && (
                       <span className="rounded bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-bold text-purple-300">
                         POISON ({ally.poisonActionsLeft})
+                      </span>
+                    )}
+                    {(ally.bloodlustStacks ?? 0) > 0 && (
+                      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-300">
+                        🩸 +{(ally.bloodlustStacks ?? 0) * 15}% ATK
+                      </span>
+                    )}
+                    {awakeningPassive && (
+                      <span
+                        className="rounded border border-fuchsia-400/50 bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200"
+                        title={awakeningPassive.description}
+                      >
+                        ✦ {awakeningPassive.name}
                       </span>
                     )}
                   </div>
