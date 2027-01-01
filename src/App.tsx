@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Castle, Coins, Flame, Gem, Skull, Volume2, VolumeX } from 'lucide-react';
+import { VictoryModal } from './components/VictoryModal';
 import { CombatArena } from './screens/CombatArena';
 import { FallenHall } from './screens/FallenHall';
 import { Lobby } from './screens/Lobby';
@@ -18,6 +19,7 @@ export function App() {
   const updateSettings = useGameStore((s) => s.updateSettings);
 
   const [tab, setTab] = useState<Tab>('lobby');
+  const [victoryModalOpen, setVictoryModalOpen] = useState(false);
 
   useEffect(() => {
     soundManager.setMuted(!soundEnabled);
@@ -25,7 +27,14 @@ export function App() {
 
   // Anti-F5 Combat Recovery: if combat is active in persisted state, render CombatArena directly.
   if (activeCombatState) {
-    return <CombatArena />;
+    return (
+      <CombatArena
+        onFloor10Victory={() => {
+          setTab('lobby');
+          setVictoryModalOpen(true);
+        }}
+      />
+    );
   }
 
   return (
@@ -117,10 +126,14 @@ export function App() {
       </header>
 
       <main>
-        {tab === 'lobby' && <Lobby onNavigate={setTab} />}
+        {tab === 'lobby' && (
+          <Lobby onNavigate={setTab} onOpenVictory={() => setVictoryModalOpen(true)} />
+        )}
         {tab === 'roster' && <RosterSynthesis />}
         {tab === 'fallen' && <FallenHall />}
       </main>
+
+      <VictoryModal open={victoryModalOpen} onClose={() => setVictoryModalOpen(false)} />
     </div>
   );
 }

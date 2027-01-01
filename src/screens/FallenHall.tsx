@@ -87,7 +87,8 @@ export function FallenHall() {
                   <div>
                     <span className="text-slate-500">Gugur di:</span>{' '}
                     <span className="font-semibold text-rose-300">
-                      Lantai {hero.deathInfo?.floor ?? '?'} (Hari {hero.deathInfo?.day ?? '?'})
+                      {hero.deathInfo?.locationLabel ?? `Lantai ${hero.deathInfo?.floor ?? '?'}`}{' '}
+                      (Hari {hero.deathInfo?.day ?? '?'})
                     </span>
                   </div>
                   <div>

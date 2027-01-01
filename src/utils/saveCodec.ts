@@ -5,6 +5,47 @@ const RoleSchema = z.enum(['TANK', 'WARRIOR', 'RANGER', 'MAGE', 'HEALER']);
 const EnemyClassSchema = z.enum(['MELEE', 'RANGED', 'BOSS']);
 const RaritySchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
 
+const EquipmentSlotSchema = z.enum(['WEAPON', 'ARMOR']);
+const EquipmentTierSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+const EquipmentEffectSchema = z.enum([
+  'NONE',
+  'ARMOR_PIERCE_25',
+  'PLAGUE_WARD_60',
+  'VAMPIRIC_10',
+  'BULWARK_AGGRO',
+]);
+
+const EquipmentItemSchema = z.object({
+  id: z.string().min(1),
+  templateId: z.string().min(1),
+  name: z.string().min(1),
+  slot: EquipmentSlotSchema,
+  tier: EquipmentTierSchema,
+  bonusHp: z.number().int().min(0),
+  bonusAtk: z.number().int().min(0),
+  bonusDef: z.number().int().min(0),
+  bonusSpd: z.number().int().min(0),
+  effect: EquipmentEffectSchema,
+  sellGold: z.number().int().min(0),
+});
+
+const HeroEquipmentSchema = z.object({
+  weapon: EquipmentItemSchema.nullable().optional(),
+  armor: EquipmentItemSchema.nullable().optional(),
+});
+
+const EquipmentFateSchema = z.object({
+  heroId: z.string().min(1),
+  heroName: z.string().min(1),
+  item: EquipmentItemSchema,
+  status: z.enum(['LOST', 'SAVED']),
+});
+
+const CombatOutcomeSnapshotSchema = z.object({
+  droppedEquipment: EquipmentItemSchema.nullable(),
+  equipmentFates: z.array(EquipmentFateSchema),
+});
+
 const TraitModifierSchema = z.object({
   trigger: z.enum([
     'PASSIVE',
@@ -42,6 +83,7 @@ const HeroSchema = z.object({
   morale: z.number().int().min(0).max(100),
   traits: z.array(z.string().min(1)).min(1).max(2),
   isAnomaly: z.boolean().optional(),
+  equipment: HeroEquipmentSchema.optional(),
   status: z.enum(['ALIVE', 'DEAD', 'SYNTHESIZED']),
   killCount: z.number().int().min(0),
   deathInfo: z
@@ -49,6 +91,7 @@ const HeroSchema = z.object({
       floor: z.number().int().min(1).max(10),
       killedBy: z.string().min(1),
       day: z.number().int().min(1),
+      locationLabel: z.string().min(1).optional(),
     })
     .optional(),
 });
@@ -74,9 +117,11 @@ const CombatUnitSnapshotSchema = z.object({
   poisonActionsLeft: z.number().int().min(0),
   slowActionsLeft: z.number().int().min(0),
   tabahUsed: z.boolean(),
+  killsInCombat: z.number().int().min(0).optional(),
   enemyMechanic: z
     .enum(['CRUSHING_SLAM', 'POISON', 'ENEMY_HEAL', 'AOE_2_70PCT', 'WARDEN_PHASE2_AOE'])
     .optional(),
+  equipmentEffects: z.array(EquipmentEffectSchema).optional(),
 });
 
 const CombatLogEntrySchema = z.object({
@@ -89,6 +134,7 @@ const CombatLogEntrySchema = z.object({
 const ActiveCombatStateSchema = z.object({
   floor: z.number().int().min(1).max(10),
   isFirstClear: z.boolean(),
+  expeditionZoneId: z.string().min(1).optional(),
   allyActionCount: z.number().int().min(0),
   cp: z.number().int().min(0).max(3),
   commandCooldownActionsLeft: z.number().int().min(0),
@@ -98,6 +144,7 @@ const ActiveCombatStateSchema = z.object({
   units: z.array(CombatUnitSnapshotSchema),
   logs: z.array(CombatLogEntrySchema),
   status: z.enum(['ONGOING', 'VICTORY', 'DEFEAT', 'RETREATED']).optional(),
+  outcome: CombatOutcomeSnapshotSchema.optional(),
 });
 
 export const GameStateSchema = z.object({
@@ -114,6 +161,7 @@ export const GameStateSchema = z.object({
   activeRoster: z.array(HeroSchema).max(20),
   partyIds: z.array(z.string().min(1)).max(4),
   fallenRoster: z.array(HeroSchema),
+  inventory: z.array(EquipmentItemSchema).optional(),
   activeCombatState: ActiveCombatStateSchema.nullable(),
   proceduralTraits: z.record(z.string(), TraitDefinitionSchema).optional(),
   settings: z.object({
@@ -133,6 +181,7 @@ export function extractGameState(state: GameState): GameState {
     activeRoster: state.activeRoster,
     partyIds: state.partyIds,
     fallenRoster: state.fallenRoster,
+    inventory: state.inventory ?? [],
     activeCombatState: state.activeCombatState,
     proceduralTraits: state.proceduralTraits ?? {},
     settings: { ...state.settings },
@@ -194,6 +243,7 @@ export function decodeSave(raw: string): DecodeSaveResult {
 
   const state: GameState = {
     ...result.data,
+    inventory: result.data.inventory ?? [],
     proceduralTraits: result.data.proceduralTraits ?? {},
   };
   return { ok: true, state };

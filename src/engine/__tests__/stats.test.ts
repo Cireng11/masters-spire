@@ -10,6 +10,7 @@ import {
   enemyScaling,
   getDormCost,
   canUseDorm,
+  computeRunRank,
 } from '../stats';
 
 function makeHero(overrides: Partial<Hero> = {}): Hero {
@@ -138,5 +139,16 @@ describe('stats formulas', () => {
     expect(getDormCost([fullHero, tiredHero])).toBe(50);
     expect(getDormCost([fullHero, injuredHero, { ...injuredHero, id: 'f4' }])).toBe(110);
     expect(getDormCost([injuredHero], true)).toBe(0); // dormFreeVoucher
+  });
+
+  it('computes Run Rank S-C accurately across dayCount boundaries (25, 26, 35, 36, 50, 51)', () => {
+    expect(computeRunRank(1)).toBe('S');
+    expect(computeRunRank(25)).toBe('S');
+    expect(computeRunRank(26)).toBe('A');
+    expect(computeRunRank(35)).toBe('A');
+    expect(computeRunRank(36)).toBe('B');
+    expect(computeRunRank(50)).toBe('B');
+    expect(computeRunRank(51)).toBe('C');
+    expect(computeRunRank(100)).toBe('C');
   });
 });

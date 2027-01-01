@@ -16,6 +16,7 @@ interface HeroPortraitProps {
   hero: HeroPortraitTarget;
   size?: HeroPortraitSize;
   isDead?: boolean;
+  morale?: number;
   className?: string;
 }
 
@@ -71,10 +72,19 @@ export function getHeroPortraitSrc(archetypeId: string, gender?: Gender): string
   return `${baseUrl}assets/heroes/${archetypeId}_${genderSlug}.webp`;
 }
 
+function moralePortraitClass(morale?: number, isDead?: boolean): string {
+  if (isDead || morale === undefined) return '';
+  if (morale >= 80) return 'ring-1 ring-amber-400/70 shadow-[0_0_10px_rgba(251,191,36,0.35)]';
+  if (morale >= 40) return '';
+  if (morale >= 15) return 'saturate-75';
+  return 'saturate-50 brightness-90 animate-panic-jitter';
+}
+
 export function HeroPortrait({
   hero,
   size = 'md',
   isDead = false,
+  morale,
   className = '',
 }: HeroPortraitProps) {
   const src = getHeroPortraitSrc(hero.archetypeId, hero.gender);
@@ -87,10 +97,11 @@ export function HeroPortrait({
   const dims = SIZE_CLASSES[size];
   const borderClass = rarityBorderClass(hero.rarity);
   const deadClass = isDead ? 'grayscale opacity-65' : '';
+  const moraleClass = moralePortraitClass(morale, isDead);
 
   return (
     <div
-      className={`relative aspect-square shrink-0 overflow-hidden rounded-lg border bg-[#0B0F19] ${dims.box} ${borderClass} ${deadClass} ${className}`.trim()}
+      className={`relative aspect-square shrink-0 overflow-hidden rounded-lg border bg-[#0B0F19] ${dims.box} ${borderClass} ${deadClass} ${moraleClass} ${className}`.trim()}
     >
       {!imgError ? (
         <img

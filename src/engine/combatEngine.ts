@@ -1,9 +1,12 @@
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
-import { FLOOR_BY_NUMBER } from '../data/floors';
+import { EXPEDITION_BY_ID } from '../data/expeditions';
+import { FLOOR_BY_NUMBER, type FloorEnemySpec } from '../data/floors';
 import type {
   ActiveCombatState,
   CombatLogEntry,
   CombatUnitSnapshot,
+  EquipmentEffect,
+  EquipmentFate,
   Hero,
   TraitDefinition,
 } from '../types';
@@ -46,22 +49,42 @@ function pushLog(state: ActiveCombatState, text: string, type: CombatLogEntry['t
 function cloneCombat(state: ActiveCombatState): ActiveCombatState {
   return {
     ...state,
-    units: state.units.map((u) => ({ ...u, traits: [...u.traits] })),
+    units: state.units.map((u) => ({
+      ...u,
+      traits: [...u.traits],
+      equipmentEffects: u.equipmentEffects ? [...u.equipmentEffects] : undefined,
+    })),
     logs: [...state.logs],
   };
 }
 
-export function initCombatState(
-  floor: number,
+function getHeroEquipmentEffects(hero: Hero): EquipmentEffect[] {
+  const effects: EquipmentEffect[] = [];
+  if (hero.equipment?.weapon?.effect && hero.equipment.weapon.effect !== 'NONE') {
+    effects.push(hero.equipment.weapon.effect);
+  }
+  if (hero.equipment?.armor?.effect && hero.equipment.armor.effect !== 'NONE') {
+    effects.push(hero.equipment.armor.effect);
+  }
+  return effects;
+}
+
+function hasEquipmentEffect(unit: CombatUnitSnapshot, effect: EquipmentEffect): boolean {
+  return Boolean(unit.equipmentEffects?.includes(effect));
+}
+
+function buildCombatUnits(
   party: Hero[],
-  isFirstClear: boolean,
-): ActiveCombatState {
-  const floorDef = FLOOR_BY_NUMBER[floor];
+  scaleFloor: number,
+  enemySpecs: FloorEnemySpec[],
+  enemyIdPrefix: string,
+): CombatUnitSnapshot[] {
   const units: CombatUnitSnapshot[] = [];
 
   party.forEach((hero, idx) => {
     const arch = ARCHETYPE_BY_ID[hero.archetypeId];
     const stats = computeHeroStats(hero, arch);
+    const equipmentEffects = getHeroEquipmentEffects(hero);
     units.push({
       id: hero.id,
       side: 'ALLY',
@@ -83,15 +106,16 @@ export function initCombatState(
       poisonActionsLeft: 0,
       slowActionsLeft: 0,
       tabahUsed: false,
+      equipmentEffects: equipmentEffects.length > 0 ? equipmentEffects : undefined,
     });
   });
 
   let enemySlot = 0;
-  for (const spec of floorDef.enemies) {
-    const stats = enemyScaling(floor, spec.enemyClass);
+  for (const spec of enemySpecs) {
+    const stats = enemyScaling(scaleFloor, spec.enemyClass);
     for (let i = 0; i < spec.count; i++) {
       units.push({
-        id: `enemy_${floor}_${enemySlot}`,
+        id: `${enemyIdPrefix}_${enemySlot}`,
         side: 'ENEMY',
         slotIndex: enemySlot,
         name: spec.count > 1 ? `${spec.name} #${i + 1}` : spec.name,
@@ -117,6 +141,17 @@ export function initCombatState(
     }
   }
 
+  return units;
+}
+
+export function initCombatState(
+  floor: number,
+  party: Hero[],
+  isFirstClear: boolean,
+): ActiveCombatState {
+  const floorDef = FLOOR_BY_NUMBER[floor];
+  const units = buildCombatUnits(party, floor, floorDef.enemies, `enemy_${floor}`);
+
   return {
     floor,
     isFirstClear,
@@ -127,16 +162,86 @@ export function initCombatState(
     focusActionsLeft: 0,
     defendActionsLeft: 0,
     units,
-    logs: [{ id: nextLogId(), turn: 0, text: `Memasuki Lantai ${floor}: ${floorDef.area}`, type: 'SYSTEM' }],
+    logs: [
+      {
+        id: nextLogId(),
+        turn: 0,
+        text: `Memasuki Lantai ${floor}: ${floorDef.area}`,
+        type: 'SYSTEM',
+      },
+    ],
     status: 'ONGOING',
   };
 }
 
+export function initExpeditionCombatState(
+  zoneId: string,
+  party: Hero[],
+): ActiveCombatState {
+  const zone = EXPEDITION_BY_ID[zoneId];
+  if (!zone) {
+    throw new Error(`Unknown expedition zone: ${zoneId}`);
+  }
+  const units = buildCombatUnits(party, zone.scaleFloor, zone.enemies, `exp_${zone.id}`);
+
+  return {
+    floor: zone.scaleFloor,
+    isFirstClear: false,
+    expeditionZoneId: zone.id,
+    allyActionCount: 0,
+    cp: 3,
+    commandCooldownActionsLeft: 0,
+    focusTargetEnemyId: null,
+    focusActionsLeft: 0,
+    defendActionsLeft: 0,
+    units,
+    logs: [
+      {
+        id: nextLogId(),
+        turn: 0,
+        text: `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name}`,
+        type: 'SYSTEM',
+      },
+    ],
+    status: 'ONGOING',
+  };
+}
+
+export const PERMADEATH_EQUIPMENT_LOSS_CHANCE = 0.3;
+
+export function rollFallenEquipmentFates(
+  fallenHeroes: Hero[],
+  rng: () => number = Math.random,
+): EquipmentFate[] {
+  const fates: EquipmentFate[] = [];
+  for (const hero of fallenHeroes) {
+    const equipped = [hero.equipment?.weapon, hero.equipment?.armor].filter(
+      (item): item is NonNullable<typeof item> => Boolean(item),
+    );
+    for (const item of equipped) {
+      const lost = rng() < PERMADEATH_EQUIPMENT_LOSS_CHANCE;
+      fates.push({
+        heroId: hero.id,
+        heroName: hero.name,
+        item,
+        status: lost ? 'LOST' : 'SAVED',
+      });
+    }
+  }
+  return fates;
+}
+
 export function getEnemyAggroWeight(unit: CombatUnitSnapshot): number {
-  if (unit.archetypeId === 'militia_guard') return 66;
-  if (unit.role === 'TANK') return 60;
-  if (unit.role === 'WARRIOR') return 25;
-  return 10;
+  let weight: number;
+  if (unit.archetypeId === 'militia_guard') weight = 66;
+  else if (unit.role === 'TANK') weight = 60;
+  else if (unit.role === 'WARRIOR') weight = 25;
+  else weight = 10;
+
+  if (hasEquipmentEffect(unit, 'BULWARK_AGGRO')) {
+    weight = Math.round(weight * 1.25);
+  }
+  return weight;
 }
 
 export function advanceToNextActor(state: ActiveCombatState): CombatUnitSnapshot | null {
@@ -196,7 +301,8 @@ function applyDamage(
     passiveAtkMult *= 1.15;
   }
   if (attacker.archetypeId === 'mercenary_blade') bonusCrit += 0.1;
-  if (attacker.archetypeId === 'novice_pyromancer') defIgnore = 0.15;
+  if (attacker.archetypeId === 'novice_pyromancer') defIgnore += 0.15;
+  if (hasEquipmentEffect(attacker, 'ARMOR_PIERCE_25')) defIgnore += 0.25;
   if (attacker.archetypeId === 'shadow_archer' && defender.currentHp / defender.maxHp < 0.4) {
     passiveAtkMult *= 1.2;
   }
@@ -207,7 +313,8 @@ function applyDamage(
   const effectiveAtk = attacker.atk * atkMorale.atkMult * traitAtkMod * passiveAtkMult * skillMult;
   const defendMult =
     defender.side === 'ALLY' && state.defendActionsLeft > 0 && !ignoreDefendBuff ? 1.4 : 1.0;
-  const effectiveDef = defender.def * defMorale.defMult * traitDefMod * defendMult * (1 - defIgnore);
+  const effectiveDef =
+    defender.def * defMorale.defMult * traitDefMod * defendMult * Math.max(0, 1 - defIgnore);
 
   const rawDamage = Math.max(1, Math.floor(effectiveAtk - effectiveDef * 0.5));
   const variance = 0.92 + rng() * 0.16;
@@ -216,6 +323,9 @@ function applyDamage(
 
   if (defender.archetypeId === 'iron_vanguard') {
     finalDamage = Math.max(1, Math.round(finalDamage * 0.8));
+  }
+  if (hasEquipmentEffect(defender, 'BULWARK_AGGRO')) {
+    finalDamage = Math.max(1, Math.round(finalDamage * 0.9));
   }
 
   defender.currentHp -= finalDamage;
@@ -229,12 +339,16 @@ function applyDamage(
     const drain = Math.max(1, Math.round(finalDamage * 0.15));
     attacker.currentHp = Math.min(attacker.maxHp, attacker.currentHp + drain);
   }
+  if (hasEquipmentEffect(attacker, 'VAMPIRIC_10') && attacker.alive) {
+    const drain = Math.max(1, Math.round(finalDamage * 0.1));
+    attacker.currentHp = Math.min(attacker.maxHp, attacker.currentHp + drain);
+  }
 
   if (attacker.archetypeId === 'frost_weaver' && defender.currentHp > 0 && rng() < 0.25) {
     defender.slowActionsLeft = 2;
   }
 
-  handleFatalCheck(state, defender, attacker.name, rng, proceduralTraits);
+  handleFatalCheck(state, defender, attacker.name, rng, proceduralTraits, attacker);
   return finalDamage;
 }
 
@@ -244,6 +358,7 @@ function handleFatalCheck(
   killerName: string,
   rng: () => number,
   proceduralTraits?: Record<string, TraitDefinition>,
+  killerUnit?: CombatUnitSnapshot,
 ) {
   if (unit.currentHp > 0) return;
 
@@ -264,6 +379,9 @@ function handleFatalCheck(
   pushLog(state, `${unit.name} gugur oleh ${killerName}!`, 'DEATH');
 
   if (unit.side === 'ENEMY') {
+    if (killerUnit && killerUnit.side === 'ALLY') {
+      killerUnit.killsInCombat = (killerUnit.killsInCombat ?? 0) + 1;
+    }
     state.cp = Math.min(3, state.cp + 1);
     if (state.focusTargetEnemyId === unit.id) {
       state.focusTargetEnemyId = null;
@@ -312,10 +430,11 @@ export function stepCombat(
 
   actor.gauge -= 100;
 
-  // Poison tick at start of target action (-5% Max HP)
+  // Poison tick at start of target action (-5% Max HP, -60% damage with PLAGUE_WARD_60)
   if (actor.poisonActionsLeft > 0) {
     actor.poisonActionsLeft -= 1;
-    const poisonDmg = Math.max(1, Math.round(actor.maxHp * 0.05));
+    const poisonMult = hasEquipmentEffect(actor, 'PLAGUE_WARD_60') ? 0.4 : 1.0;
+    const poisonDmg = Math.max(1, Math.round(actor.maxHp * 0.05 * poisonMult));
     actor.currentHp -= poisonDmg;
     pushLog(state, `${actor.name} terkena racun (-${poisonDmg} HP).`, 'ATTACK');
     handleFatalCheck(state, actor, 'Racun', rng, proceduralTraits);

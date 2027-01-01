@@ -1,7 +1,14 @@
+import { Shield, Sword } from 'lucide-react';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { MAX_LEVEL, computeHeroStats, expToNextLevel } from '../engine/stats';
-import type { Hero } from '../types';
+import type { EquipmentTier, Hero } from '../types';
 import { HeroPortrait } from './HeroPortrait';
+
+export function equipmentTierColor(tier: EquipmentTier): string {
+  if (tier === 3) return 'border-amber-400/60 bg-amber-500/15 text-amber-200';
+  if (tier === 2) return 'border-sky-400/60 bg-sky-500/15 text-sky-200';
+  return 'border-slate-600 bg-[#0B0F19] text-slate-300';
+}
 
 export function moraleZone(morale: number): { label: string; color: string } {
   if (morale >= 80) return { label: 'Terinspirasi', color: 'text-[#22C55E]' };
@@ -55,7 +62,7 @@ export function HeroCard({ hero, inParty, selected, badge, onClick, action }: He
       }`}
     >
       <div className="flex items-start gap-2.5">
-        <HeroPortrait hero={hero} size="md" />
+        <HeroPortrait hero={hero} size="md" morale={hero.morale} />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
@@ -129,6 +136,37 @@ export function HeroCard({ hero, inParty, selected, badge, onClick, action }: He
           ))}
         </div>
       </div>
+
+      {(hero.equipment?.weapon || hero.equipment?.armor) && (
+        <div className="mt-2 grid grid-cols-2 gap-1 text-[10px]">
+          <div
+            className={`flex min-w-0 items-center gap-1 rounded border px-1.5 py-0.5 ${
+              hero.equipment?.weapon
+                ? equipmentTierColor(hero.equipment.weapon.tier)
+                : 'border-slate-800 bg-[#0B0F19]/60 text-slate-500'
+            }`}
+            title={hero.equipment?.weapon?.name ?? 'Slot Weapon kosong'}
+          >
+            <Sword className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">
+              {hero.equipment?.weapon ? hero.equipment.weapon.name : 'Kosong'}
+            </span>
+          </div>
+          <div
+            className={`flex min-w-0 items-center gap-1 rounded border px-1.5 py-0.5 ${
+              hero.equipment?.armor
+                ? equipmentTierColor(hero.equipment.armor.tier)
+                : 'border-slate-800 bg-[#0B0F19]/60 text-slate-500'
+            }`}
+            title={hero.equipment?.armor?.name ?? 'Slot Armor kosong'}
+          >
+            <Shield className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">
+              {hero.equipment?.armor ? hero.equipment.armor.name : 'Kosong'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {action && <div className="mt-2.5">{action}</div>}
     </div>

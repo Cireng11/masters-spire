@@ -12,26 +12,95 @@
   0%, 100% { transform: translateX(0); }
   20% { transform: translateX(-5px); }
   40% { transform: translateX(5px); }
-  60% { transform: translateX(-3px); }
-  80% { transform: translateX(3px); }
+  65% { transform: translateX(-3px); }
+  85% { transform: translateX(2px); }
 }
 
-@keyframes hit-flash {
-  0% { box-shadow: inset 0 0 0 999px rgba(166, 28, 60, 0.45); border-color: #A61C3C; }
-  100% { box-shadow: inset 0 0 0 999px rgba(166, 28, 60, 0); }
+@keyframes hit-border-flash {
+  0% {
+    box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.9), 0 0 12px rgba(166, 28, 60, 0.55);
+    border-color: #f43f5e;
+  }
+  100% {
+    box-shadow: inset 0 0 0 0 rgba(244, 63, 94, 0), 0 0 0 rgba(166, 28, 60, 0);
+  }
 }
 
-@keyframes heal-flash {
-  0% { box-shadow: inset 0 0 0 999px rgba(34, 197, 94, 0.35); border-color: #22C55E; }
-  100% { box-shadow: inset 0 0 0 999px rgba(34, 197, 94, 0); }
+@keyframes crit-pop {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.85), inset 0 0 18px rgba(251, 191, 36, 0.45);
+    border-color: #fbbf24;
+  }
+  35% {
+    transform: scale(1.03);
+    box-shadow: 0 0 18px 2px rgba(251, 191, 36, 0.7), inset 0 0 22px rgba(251, 191, 36, 0.35);
+    border-color: #fde68a;
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0), inset 0 0 0 rgba(251, 191, 36, 0);
+  }
 }
 
-.animate-hit {
-  animation: hit-shake 0.32s ease-in-out, hit-flash 0.45s ease-out;
+@keyframes heal-pulse {
+  0% {
+    box-shadow: inset 0 0 14px rgba(34, 197, 94, 0.45), 0 0 14px rgba(34, 197, 94, 0.4);
+    border-color: #22c55e;
+  }
+  50% {
+    box-shadow: inset 0 0 18px rgba(34, 197, 94, 0.3), 0 0 16px rgba(34, 197, 94, 0.25);
+    border-color: #4ade80;
+  }
+  100% {
+    box-shadow: inset 0 0 0 rgba(34, 197, 94, 0), 0 0 0 rgba(34, 197, 94, 0);
+  }
 }
 
-.animate-heal {
-  animation: heal-flash 0.45s ease-out;
+@keyframes panic-jitter {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(-0.8px, 0.5px); }
+  50% { transform: translate(0.8px, -0.5px); }
+  75% { transform: translate(-0.5px, -0.4px); }
+}
+
+@keyframes float-indicator {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.85);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -4px) scale(1.05);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(-50%, -18px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -26px) scale(0.95);
+  }
+}
+
+.animate-hit-shake {
+  animation: hit-shake 220ms ease-in-out, hit-border-flash 260ms ease-out;
+}
+
+.animate-crit-pop {
+  animation: crit-pop 320ms ease-out;
+}
+
+.animate-heal-pulse {
+  animation: heal-pulse 350ms ease-out;
+}
+
+.animate-panic-jitter {
+  animation: panic-jitter 260ms ease-in-out infinite;
+}
+
+.animate-float-indicator {
+  animation: float-indicator 720ms ease-out forwards;
 }
 
 /* Subtle dark scrollbar */

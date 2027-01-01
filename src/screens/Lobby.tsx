@@ -1,18 +1,22 @@
 import { useMemo, useState } from 'react';
 import {
   BedDouble,
+  Compass,
   Download,
   Dumbbell,
   Flame,
+  Lock,
   RotateCcw,
   ShieldAlert,
   Sparkles,
   Swords,
+  Trophy,
   Upload,
 } from 'lucide-react';
 import { HeroCard, rarityColor, rarityStars } from '../components/HeroCard';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import { EXPEDITION_ZONES } from '../data/expeditions';
 import { FLOORS } from '../data/floors';
 import { MAX_LEVEL, canUseDorm, floorExpPerHero, getDormCost } from '../engine/stats';
 import { useGameStore } from '../store/useGameStore';
@@ -21,9 +25,10 @@ import { soundManager } from '../utils/soundManager';
 
 interface LobbyProps {
   onNavigate: (tab: 'lobby' | 'roster' | 'fallen') => void;
+  onOpenVictory?: () => void;
 }
 
-export function Lobby({ onNavigate }: LobbyProps) {
+export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
   const resources = useGameStore((s) => s.resources);
   const highestFloorCleared = useGameStore((s) => s.highestFloorCleared);
   const dormFreeVoucher = useGameStore((s) => s.dormFreeVoucher);
@@ -34,10 +39,12 @@ export function Lobby({ onNavigate }: LobbyProps) {
   const trainHero = useGameStore((s) => s.trainHero);
   const restAtDorm = useGameStore((s) => s.restAtDorm);
   const startFloor = useGameStore((s) => s.startFloor);
+  const startExpedition = useGameStore((s) => s.startExpedition);
   const exportSave = useGameStore((s) => s.exportSave);
   const importSave = useGameStore((s) => s.importSave);
   const resetGame = useGameStore((s) => s.resetGame);
 
+  const [expeditionTab, setExpeditionTab] = useState<'tower' | 'ruins'>('tower');
   const [selectedFloor, setSelectedFloor] = useState(() => Math.min(10, highestFloorCleared + 1));
   const [trainHeroId, setTrainHeroId] = useState('');
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
@@ -87,7 +94,8 @@ export function Lobby({ onNavigate }: LobbyProps) {
       flash(res.reason, 'err');
       return;
     }
-    soundManager.play('command');
+    const hasEpic = res.pulled.some((h) => h.rarity >= 3);
+    soundManager.play(hasEpic ? 'gachaEpic' : 'gacha');
     setLastPulled(res.pulled);
     flash(`Berhasil merekrut ${res.pulled.length} hero baru!`);
   };
@@ -98,7 +106,7 @@ export function Lobby({ onNavigate }: LobbyProps) {
       flash(res.reason, 'err');
       return;
     }
-    soundManager.play('command');
+    soundManager.play('gacha');
     setLastPulled(res.pulled);
     flash('Emergency Recruit aktif (+5 Hari): 3 Hero 1★ bergabung ke Party!');
   };
@@ -132,6 +140,15 @@ export function Lobby({ onNavigate }: LobbyProps) {
 
   const handleStartFloor = () => {
     const res = startFloor(floorDef.floor);
+    if (!res.ok) {
+      flash(res.reason, 'err');
+      return;
+    }
+    soundManager.play('command');
+  };
+
+  const handleStartExpedition = (zoneId: string) => {
+    const res = startExpedition(zoneId);
     if (!res.ok) {
       flash(res.reason, 'err');
       return;
@@ -204,97 +221,227 @@ export function Lobby({ onNavigate }: LobbyProps) {
         {/* Left: Expedition & Party */}
         <section className="space-y-4 lg:col-span-7">
           <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-[#C59B27]">
-                <Swords className="h-4 w-4" />
-                Ekspedisi Menara (Lantai 1–10)
-              </h2>
-              <span className="text-xs text-slate-400">
-                Tertinggi: F{highestFloorCleared}/10
-              </span>
-            </div>
-
-            <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
-              {FLOORS.map((f) => {
-                const unlocked = f.floor <= highestFloorCleared + 1;
-                const cleared = f.floor <= highestFloorCleared;
-                const active = f.floor === selectedFloor;
-                return (
-                  <button
-                    key={f.floor}
-                    type="button"
-                    disabled={!unlocked}
-                    onClick={() => setSelectedFloor(f.floor)}
-                    className={`min-h-[40px] rounded border text-xs font-bold transition ${
-                      active
-                        ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
-                        : cleared
-                          ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
-                          : unlocked
-                            ? 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-slate-400'
-                            : 'cursor-not-allowed border-slate-800 bg-[#0B0F19]/50 text-slate-600'
-                    }`}
-                  >
-                    F{f.floor}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-3 rounded-lg border border-slate-700/70 bg-[#0B0F19] p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold text-slate-100">
-                    Lantai {floorDef.floor}: {floorDef.area}
-                  </span>
-                  <span className="ml-2 text-xs text-slate-400">
-                    Rek. Lv.{floorDef.recLevel[0]}–{floorDef.recLevel[1]}
-                  </span>
-                </div>
-                <span
-                  className={`rounded px-2 py-0.5 text-[11px] font-bold ${
-                    isFirstClear
-                      ? 'bg-[#C59B27]/20 text-[#C59B27]'
-                      : 'bg-slate-800 text-slate-300'
-                  }`}
-                >
-                  {isFirstClear ? 'FIRST CLEAR (100%)' : 'RE-RUN (30% G / 0 Gem / 50% EXP)'}
-                </span>
-              </div>
-
-              <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
-                {floorDef.enemies.map((e) => (
-                  <span
-                    key={e.name}
-                    className={`rounded border px-2 py-0.5 ${
-                      e.enemyClass === 'BOSS'
-                        ? 'border-[#A61C3C] bg-[#A61C3C]/15 text-rose-300 font-semibold'
-                        : 'border-slate-700 bg-[#1B2230] text-slate-300'
-                    }`}
-                  >
-                    {e.count}× {e.name}
-                  </span>
-                ))}
-              </div>
-
-              <p className="mt-2 text-xs text-slate-400">{floorDef.specialDesc}</p>
-
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5 text-xs">
-                <div className="flex flex-wrap gap-3 text-slate-300">
-                  <span className="text-[#C59B27]">+{previewGold} Gold</span>
-                  <span className="text-sky-400">+{previewGems} Gem</span>
-                  <span className="text-[#22C55E]">+{previewExp} EXP/Hero</span>
-                </div>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex w-full gap-1.5 sm:w-auto">
                 <button
                   type="button"
-                  disabled={!floorUnlocked || partyHeroes.length === 0}
-                  onClick={handleStartFloor}
-                  className="min-h-[44px] rounded bg-[#A61C3C] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#be2246] disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => {
+                    soundManager.play('click');
+                    setExpeditionTab('tower');
+                  }}
+                  className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded border px-3 py-1.5 text-xs font-bold transition sm:flex-none ${
+                    expeditionTab === 'tower'
+                      ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                      : 'border-slate-700 bg-[#0B0F19] text-slate-300 hover:border-slate-500'
+                  }`}
                 >
-                  Mulai Ekspedisi (+1 Hari)
+                  <Swords className="h-3.5 w-3.5" />
+                  Menara Utama
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.play('click');
+                    setExpeditionTab('ruins');
+                  }}
+                  className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded border px-3 py-1.5 text-xs font-bold transition sm:flex-none ${
+                    expeditionTab === 'ruins'
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/60'
+                      : 'border-slate-700 bg-[#0B0F19] text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <Compass className="h-3.5 w-3.5" />
+                  Reruntuhan Luar (Grind &amp; Loot)
                 </button>
               </div>
+              <div className="flex items-center gap-2">
+                {highestFloorCleared === 10 && onOpenVictory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.play('victory');
+                      onOpenVictory();
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-amber-400/60 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:bg-amber-500/25"
+                  >
+                    <Trophy className="h-3 w-3" />
+                    Lihat Rekor Kemenangan
+                  </button>
+                )}
+                <span className="text-xs text-slate-400">
+                  Tertinggi: F{highestFloorCleared}/10
+                </span>
+              </div>
             </div>
+
+            {expeditionTab === 'tower' ? (
+              <>
+                <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
+                  {FLOORS.map((f) => {
+                    const unlocked = f.floor <= highestFloorCleared + 1;
+                    const cleared = f.floor <= highestFloorCleared;
+                    const active = f.floor === selectedFloor;
+                    return (
+                      <button
+                        key={f.floor}
+                        type="button"
+                        disabled={!unlocked}
+                        onClick={() => setSelectedFloor(f.floor)}
+                        className={`min-h-[40px] rounded border text-xs font-bold transition ${
+                          active
+                            ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                            : cleared
+                              ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
+                              : unlocked
+                                ? 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-slate-400'
+                                : 'cursor-not-allowed border-slate-800 bg-[#0B0F19]/50 text-slate-600'
+                        }`}
+                      >
+                        F{f.floor}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-3 rounded-lg border border-slate-700/70 bg-[#0B0F19] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-100">
+                        Lantai {floorDef.floor}: {floorDef.area}
+                      </span>
+                      <span className="ml-2 text-xs text-slate-400">
+                        Rek. Lv.{floorDef.recLevel[0]}–{floorDef.recLevel[1]}
+                      </span>
+                    </div>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                        isFirstClear
+                          ? 'bg-[#C59B27]/20 text-[#C59B27]'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {isFirstClear ? 'FIRST CLEAR (100%)' : 'RE-RUN (30% G / 0 Gem / 60% EXP)'}
+                    </span>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                    {floorDef.enemies.map((e) => (
+                      <span
+                        key={e.name}
+                        className={`rounded border px-2 py-0.5 ${
+                          e.enemyClass === 'BOSS'
+                            ? 'border-[#A61C3C] bg-[#A61C3C]/15 font-semibold text-rose-300'
+                            : 'border-slate-700 bg-[#1B2230] text-slate-300'
+                        }`}
+                      >
+                        {e.count}× {e.name}
+                      </span>
+                    ))}
+                  </div>
+
+                  <p className="mt-2 text-xs text-slate-400">{floorDef.specialDesc}</p>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5 text-xs">
+                    <div className="flex flex-wrap gap-3 text-slate-300">
+                      <span className="text-[#C59B27]">+{previewGold} Gold</span>
+                      <span className="text-sky-400">+{previewGems} Gem</span>
+                      <span className="text-[#22C55E]">+{previewExp} EXP/Hero</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!floorUnlocked || partyHeroes.length === 0}
+                      onClick={handleStartFloor}
+                      className="min-h-[44px] rounded bg-[#A61C3C] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#be2246] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Mulai Ekspedisi (+1 Hari)
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-2.5">
+                <p className="text-xs text-slate-400">
+                  Berburu Equipment &amp; grind EXP di luar Menara (+1 Hari). Permadeath &amp; risiko
+                  30% equipment hancur saat hero gugur tetap berlaku!
+                </p>
+                {EXPEDITION_ZONES.map((zone) => {
+                  const unlocked = highestFloorCleared >= zone.unlockFloor;
+                  const dropPct = Math.round(zone.dropChance * 100);
+                  const tierBadgeColor =
+                    zone.dropTier === 3
+                      ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
+                      : zone.dropTier === 2
+                        ? 'border-sky-400/60 bg-sky-500/15 text-sky-300'
+                        : 'border-slate-500/60 bg-slate-700/40 text-slate-200';
+                  return (
+                    <div
+                      key={zone.id}
+                      className={`rounded-lg border p-3 ${
+                        unlocked
+                          ? 'border-slate-700/80 bg-[#0B0F19]'
+                          : 'border-slate-800/80 bg-[#0B0F19]/50 opacity-65'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-extrabold text-[#C59B27]">
+                              {zone.code}
+                            </span>
+                            <span className="font-bold text-slate-100">{zone.name}</span>
+                            <span className="text-[11px] text-slate-400">
+                              Rek. Lv.{zone.recLevel[0]}–{zone.recLevel[1]}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-400">{zone.description}</p>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-bold ${tierBadgeColor}`}
+                        >
+                          {dropPct}% Drop Tier {zone.dropTier}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                        {zone.enemies.map((e) => (
+                          <span
+                            key={e.name}
+                            className="rounded border border-slate-700 bg-[#1B2230] px-2 py-0.5 text-slate-300"
+                          >
+                            {e.count}× {e.name}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2 text-xs">
+                        <div className="flex flex-wrap gap-3">
+                          <span className="text-[#C59B27]">+{zone.goldReward} Gold</span>
+                          <span className="text-[#22C55E]">+{zone.expPerHero} EXP/Hero</span>
+                          <span className="text-slate-400">
+                            ({100 - dropPct}% tanpa equipment)
+                          </span>
+                        </div>
+                        {unlocked ? (
+                          <button
+                            type="button"
+                            disabled={partyHeroes.length === 0}
+                            onClick={() => handleStartExpedition(zone.id)}
+                            className="min-h-[40px] rounded bg-[#A61C3C] px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-[#be2246] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Berangkat (+1 Hari)
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-semibold text-slate-400">
+                            <Lock className="h-3 w-3" />
+                            Terkunci (Clear F{zone.unlockFloor})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">

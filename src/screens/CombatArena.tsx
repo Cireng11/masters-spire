@@ -12,27 +12,58 @@ import {
 } from 'lucide-react';
 import { CombatLogDrawer, logColorClass } from '../components/CombatLogDrawer';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { EnemyPortrait } from '../components/EnemyPortrait';
 import { moraleZone, rarityColor, rarityStars } from '../components/HeroCard';
 import { HeroPortrait } from '../components/HeroPortrait';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import {
+  EQUIPMENT_EFFECT_META,
+  EQUIPMENT_TIER_LABEL,
+  formatEquipmentStats,
+} from '../data/equipment';
+import { EXPEDITION_BY_ID } from '../data/expeditions';
 import { FLOOR_BY_NUMBER } from '../data/floors';
 import { resolveDialogue, type ResolvedDialogue } from '../engine/dialogueEngine';
-import { floorExpPerHero } from '../engine/stats';
+import { computeRunRank, floorExpPerHero } from '../engine/stats';
 import { useGameStore } from '../store/useGameStore';
 import type { CombatUnitSnapshot, Hero, Role } from '../types';
 import { soundManager } from '../utils/soundManager';
 
 type TargetMode = null | 'FOCUS' | 'POTION';
+type UnitFx = 'hit' | 'crit' | 'heal';
+
+interface FloatingIndicator {
+  id: number;
+  text: string;
+  tone: 'hit' | 'crit' | 'heal' | 'stun';
+}
+
+interface CombatArenaProps {
+  onFloor10Victory?: () => void;
+}
 
 function roleShort(role: string): string {
   return role[0] ?? '?';
 }
 
-function efficiencyRank(dayCount: number): string {
-  if (dayCount <= 25) return 'S';
-  if (dayCount <= 35) return 'A';
-  if (dayCount <= 50) return 'B';
-  return 'C';
+function unitFxClass(fx?: UnitFx): string {
+  if (fx === 'crit') return 'animate-crit-pop';
+  if (fx === 'hit') return 'animate-hit-shake';
+  if (fx === 'heal') return 'animate-heal-pulse';
+  return '';
+}
+
+function indicatorToneClass(tone: FloatingIndicator['tone']): string {
+  switch (tone) {
+    case 'crit':
+      return 'text-amber-300 drop-shadow-[0_1px_4px_rgba(251,191,36,0.85)] text-xs lg:text-sm';
+    case 'hit':
+      return 'text-rose-400 drop-shadow-[0_1px_3px_rgba(166,28,60,0.85)] text-xs';
+    case 'heal':
+      return 'text-emerald-400 drop-shadow-[0_1px_3px_rgba(34,197,94,0.8)] text-xs';
+    case 'stun':
+      return 'text-amber-200 drop-shadow-[0_1px_3px_rgba(197,155,39,0.85)] text-[11px]';
+  }
 }
 
 function computeActionQueue(units: CombatUnitSnapshot[]): CombatUnitSnapshot[] {
@@ -52,7 +83,7 @@ function computeActionQueue(units: CombatUnitSnapshot[]): CombatUnitSnapshot[] {
     .map((x) => x.unit);
 }
 
-export function CombatArena() {
+export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
   const combat = useGameStore((s) => s.activeCombatState);
   const dayCount = useGameStore((s) => s.dayCount);
   const activeRoster = useGameStore((s) => s.activeRoster);
@@ -67,10 +98,14 @@ export function CombatArena() {
   const [retreatOpen, setRetreatOpen] = useState(false);
   const [logDrawerOpen, setLogDrawerOpen] = useState(false);
   const [cmdError, setCmdError] = useState<string | null>(null);
-  const [fxMap, setFxMap] = useState<Record<string, 'hit' | 'heal'>>({});
+  const [fxMap, setFxMap] = useState<Record<string, UnitFx>>({});
+  const [indicators, setIndicators] = useState<Record<string, FloatingIndicator[]>>({});
   const [dialogue, setDialogue] = useState<ResolvedDialogue | null>(null);
 
-  const prevHpRef = useRef<Record<string, { hp: number; alive: boolean }>>({});
+  const prevUnitsRef = useRef<Record<string, { hp: number; alive: boolean; stun: number }>>({});
+  const lastLogIdRef = useRef<string | null>(null);
+  const indicatorSeqRef = useRef(0);
+  const indicatorTimersRef = useRef<number[]>([]);
   const prevStatusRef = useRef<string | undefined>(undefined);
   const logEndRef = useRef<HTMLDivElement>(null);
 
@@ -104,19 +139,66 @@ export function CombatArena() {
         }),
       );
     }
-    prevHpRef.current = Object.fromEntries(
-      combat.units.map((u) => [u.id, { hp: u.currentHp, alive: u.alive }]),
+    prevUnitsRef.current = Object.fromEntries(
+      combat.units.map((u) => [u.id, { hp: u.currentHp, alive: u.alive, stun: u.stunActionsLeft }]),
     );
+    lastLogIdRef.current = combat.logs[combat.logs.length - 1]?.id ?? null;
     prevStatusRef.current = combat.status ?? 'ONGOING';
+    setIndicators({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [combat?.floor]);
 
-  // Detect HP drops/heals/deaths for CSS shake/flash, SFX, and reactive dialogue
+  // Cleanup indicator timeouts on unmount
+  useEffect(() => {
+    return () => {
+      for (const timerId of indicatorTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      indicatorTimersRef.current = [];
+    };
+  }, []);
+
+  // Detect HP drops/heals/crits/stuns/deaths for CSS juice, floating indicators, SFX, and reactive dialogue
   useEffect(() => {
     if (!combat) return;
-    const prev = prevHpRef.current;
-    const nextFx: Record<string, 'hit' | 'heal'> = {};
+    const prev = prevUnitsRef.current;
+
+    // Slice newly added logs since previous snapshot
+    let newLogs = combat.logs;
+    if (lastLogIdRef.current) {
+      const idx = combat.logs.findIndex((l) => l.id === lastLogIdRef.current);
+      newLogs = idx >= 0 ? combat.logs.slice(idx + 1) : combat.logs.slice(-4);
+    } else {
+      newLogs = [];
+    }
+    lastLogIdRef.current = combat.logs[combat.logs.length - 1]?.id ?? null;
+
+    const critTargetNames = new Set<string>();
+    const critAttackerNames = new Set<string>();
+    const stunUnitNames = new Set<string>();
+
+    for (const log of newLogs) {
+      const critMatch = log.text.match(/^(.+?) menyerang (.+?) sebesar \d+ DMG \(CRIT!\)\.$/);
+      if (critMatch) {
+        critAttackerNames.add(critMatch[1]);
+        critTargetNames.add(critMatch[2]);
+      }
+      const stunMatch = log.text.match(/^(.+?) terkena Stun/);
+      if (stunMatch) {
+        stunUnitNames.add(stunMatch[1]);
+      }
+    }
+
+    const nextFx: Record<string, UnitFx> = {};
+    const addedIndicators: Record<string, FloatingIndicator[]> = {};
+    const pushIndicator = (unitId: string, text: string, tone: FloatingIndicator['tone']) => {
+      indicatorSeqRef.current += 1;
+      const item: FloatingIndicator = { id: indicatorSeqRef.current, text, tone };
+      addedIndicators[unitId] = [...(addedIndicators[unitId] ?? []), item];
+    };
+
     let hadHit = false;
+    let hadCrit = false;
     let hadHeal = false;
     let deadAllyName: string | null = null;
     let lowHpAlly: CombatUnitSnapshot | null = null;
@@ -125,19 +207,33 @@ export function CombatArena() {
       const old = prev[u.id];
       if (old) {
         if (u.currentHp < old.hp) {
-          nextFx[u.id] = 'hit';
-          hadHit = true;
+          const dmg = old.hp - u.currentHp;
+          const isCrit = critTargetNames.has(u.name);
+          nextFx[u.id] = isCrit ? 'crit' : 'hit';
+          pushIndicator(u.id, isCrit ? `CRIT -${dmg}` : `-${dmg}`, isCrit ? 'crit' : 'hit');
+          if (isCrit) hadCrit = true;
+          else hadHit = true;
+
           if (u.side === 'ALLY' && old.alive && !u.alive) {
             deadAllyName = u.name;
           } else if (u.side === 'ALLY' && u.alive && u.currentHp / u.maxHp < 0.3) {
             lowHpAlly = u;
           }
         } else if (u.currentHp > old.hp) {
+          const healAmt = u.currentHp - old.hp;
           nextFx[u.id] = 'heal';
+          pushIndicator(u.id, `+${healAmt}`, 'heal');
           hadHeal = true;
         }
+
+        if ((u.stunActionsLeft > 0 && old.stun === 0) || stunUnitNames.has(u.name)) {
+          pushIndicator(u.id, 'STUN', 'stun');
+        }
       }
-      prev[u.id] = { hp: u.currentHp, alive: u.alive };
+      if (critAttackerNames.has(u.name) && !nextFx[u.id]) {
+        nextFx[u.id] = 'crit';
+      }
+      prev[u.id] = { hp: u.currentHp, alive: u.alive, stun: u.stunActionsLeft };
     }
 
     if (deadAllyName) {
@@ -165,17 +261,44 @@ export function CombatArena() {
       );
     }
 
-    if (hadHit && !deadAllyName) soundManager.play('attack');
-    else if (hadHeal) soundManager.play('heal');
+    if (!deadAllyName) {
+      if (hadCrit) soundManager.play('crit');
+      else if (hadHit) soundManager.play('hit');
+      else if (hadHeal) soundManager.play('heal');
+    }
+
+    const addedEntries = Object.entries(addedIndicators);
+    if (addedEntries.length > 0) {
+      const createdIds = new Set(addedEntries.flatMap(([, list]) => list.map((i) => i.id)));
+      setIndicators((curr) => {
+        const next = { ...curr };
+        for (const [unitId, list] of addedEntries) {
+          next[unitId] = [...(next[unitId] ?? []), ...list].slice(-2);
+        }
+        return next;
+      });
+      const removeTimer = window.setTimeout(() => {
+        setIndicators((curr) => {
+          const next: Record<string, FloatingIndicator[]> = {};
+          for (const [unitId, list] of Object.entries(curr)) {
+            const filtered = list.filter((item) => !createdIds.has(item.id));
+            if (filtered.length > 0) next[unitId] = filtered;
+          }
+          return next;
+        });
+        indicatorTimersRef.current = indicatorTimersRef.current.filter((id) => id !== removeTimer);
+      }, 740);
+      indicatorTimersRef.current.push(removeTimer);
+    }
 
     if (Object.keys(nextFx).length > 0) {
       setFxMap(nextFx);
-      const timer = window.setTimeout(() => setFxMap({}), 420);
+      const timer = window.setTimeout(() => setFxMap({}), 360);
       return () => window.clearTimeout(timer);
     }
   }, [combat]);
 
-  // Victory sound & dialogue
+  // Victory / Defeat sound & dialogue
   useEffect(() => {
     if (!combat) return;
     const status = combat.status ?? 'ONGOING';
@@ -192,6 +315,8 @@ export function CombatArena() {
             }),
           );
         }
+      } else if (status === 'DEFEAT') {
+        soundManager.play('defeat');
       }
     }
   }, [combat]);
@@ -214,6 +339,9 @@ export function CombatArena() {
   if (!combat) return null;
 
   const floorDef = FLOOR_BY_NUMBER[combat.floor];
+  const expeditionZone = combat.expeditionZoneId
+    ? EXPEDITION_BY_ID[combat.expeditionZoneId]
+    : undefined;
   const aliveAllies = allies.filter((u) => u.alive);
   const aliveEnemies = enemies.filter((u) => u.alive);
   const cdLeft = combat.commandCooldownActionsLeft;
@@ -272,13 +400,24 @@ export function CombatArena() {
   // End-of-combat reward preview
   const isVictory = combat.status === 'VICTORY';
   const rewardGold = isVictory
-    ? combat.isFirstClear
-      ? floorDef.firstClearGold
-      : Math.floor(floorDef.firstClearGold * 0.3)
+    ? expeditionZone
+      ? expeditionZone.goldReward
+      : combat.isFirstClear
+        ? floorDef.firstClearGold
+        : Math.floor(floorDef.firstClearGold * 0.3)
     : 0;
-  const rewardGems = isVictory && combat.isFirstClear ? floorDef.firstClearGems : 0;
-  const rewardExp = isVictory ? floorExpPerHero(combat.floor, combat.isFirstClear) : 0;
+  const rewardGems =
+    !expeditionZone && isVictory && combat.isFirstClear ? floorDef.firstClearGems : 0;
+  const rewardExp = isVictory
+    ? expeditionZone
+      ? expeditionZone.expPerHero
+      : floorExpPerHero(combat.floor, combat.isFirstClear)
+    : 0;
   const fallenAllies = allies.filter((u) => !u.alive);
+  const droppedEquipment = combat.outcome?.droppedEquipment ?? null;
+  const equipmentFates = combat.outcome?.equipmentFates ?? [];
+  const savedEquipmentFates = equipmentFates.filter((f) => f.status === 'SAVED');
+  const lostEquipmentFates = equipmentFates.filter((f) => f.status === 'LOST');
 
   const canFocus = isOngoing && combat.cp >= 1 && cdLeft === 0 && aliveEnemies.length > 0;
   const canDefend = isOngoing && combat.cp >= 1 && cdLeft === 0;
@@ -290,15 +429,28 @@ export function CombatArena() {
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-[#1B2230] px-3 py-2 lg:px-5">
         <div className="min-w-0">
           <div className="truncate text-xs font-bold tracking-wide text-slate-100 lg:text-sm">
-            <span className="text-[#C59B27]">
-              F{String(combat.floor).padStart(2, '0')}
-            </span>{' '}
-            {floorDef?.area ?? `Lantai ${combat.floor}`}{' '}
+            {expeditionZone ? (
+              <>
+                <span className="text-amber-400">{expeditionZone.code}</span>{' '}
+                {expeditionZone.name}
+              </>
+            ) : (
+              <>
+                <span className="text-[#C59B27]">
+                  F{String(combat.floor).padStart(2, '0')}
+                </span>{' '}
+                {floorDef?.area ?? `Lantai ${combat.floor}`}
+              </>
+            )}{' '}
             <span className="text-slate-400">• D{dayCount}</span>
           </div>
           <div className="hidden text-[11px] text-slate-400 lg:block">
             ALLY ACTIONS: {combat.allyActionCount} •{' '}
-            {combat.isFirstClear ? 'FIRST CLEAR' : 'RE-RUN'}
+            {expeditionZone
+              ? 'RERUNTUHAN LUAR'
+              : combat.isFirstClear
+                ? 'FIRST CLEAR'
+                : 'RE-RUN'}
           </div>
         </div>
 
@@ -404,7 +556,9 @@ export function CombatArena() {
         {/* ENEMY WAVE (Top on Mobile, Right Col on Desktop) */}
         <section className="order-1 flex shrink-0 flex-col rounded-lg border border-slate-800 bg-[#1B2230]/70 p-2 lg:order-3 lg:col-span-4 lg:min-h-0 lg:overflow-y-auto lg:p-3">
           <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase text-rose-300">
-            <span>Enemy Wave (F{combat.floor})</span>
+            <span>
+              Enemy Wave ({expeditionZone ? expeditionZone.code : `F${combat.floor}`})
+            </span>
             {combat.focusActionsLeft > 0 && (
               <span className="text-[#C59B27]">FOKUS: {combat.focusActionsLeft} Aksi</span>
             )}
@@ -417,6 +571,7 @@ export function CombatArena() {
               const isBoss = enemy.role === 'BOSS';
               const selectable = targetMode === 'FOCUS' && enemy.alive;
               const fx = fxMap[enemy.id];
+              const unitIndicators = indicators[enemy.id];
 
               return (
                 <button
@@ -424,7 +579,7 @@ export function CombatArena() {
                   type="button"
                   disabled={!selectable}
                   onClick={() => selectable && runCommand({ type: 'FOCUS', targetId: enemy.id })}
-                  className={`rounded border p-2 text-left transition ${
+                  className={`relative min-w-0 rounded border p-1.5 text-left transition lg:p-2 ${
                     isBoss ? 'col-span-2 lg:col-span-1' : ''
                   } ${
                     !enemy.alive
@@ -432,35 +587,68 @@ export function CombatArena() {
                       : selectable
                         ? 'cursor-pointer border-[#C59B27] bg-[#C59B27]/15 ring-1 ring-[#C59B27]'
                         : isFocused
-                          ? 'border-[#C59B27] bg-[#0B0F19]'
-                          : 'border-slate-700/80 bg-[#0B0F19]'
-                  } ${fx === 'hit' ? 'animate-hit' : fx === 'heal' ? 'animate-heal' : ''}`}
+                          ? 'border-[#C59B27] bg-[#C59B27]/10 ring-1 ring-[#C59B27]/80'
+                          : isBoss
+                            ? 'border-[#A61C3C]/70 bg-[#0B0F19]'
+                            : 'border-slate-700/80 bg-[#0B0F19]'
+                  } ${unitFxClass(fx)}`}
                 >
-                  <div className="flex items-center justify-between gap-1 text-xs">
-                    <span className="truncate font-bold text-slate-100">
-                      {enemy.name} {isBoss ? '[BOSS]' : ''}
-                    </span>
-                    <span className="shrink-0 font-mono text-[11px] text-slate-300">
-                      {enemy.alive ? `${enemy.currentHp}/${enemy.maxHp}` : 'DEAD'}
-                    </span>
-                  </div>
-                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full bg-[#A61C3C] transition-all"
-                      style={{ width: `${enemy.alive ? pct : 0}%` }}
+                  {unitIndicators && unitIndicators.length > 0 && (
+                    <div className="pointer-events-none absolute inset-x-0 top-1 z-20">
+                      {unitIndicators.map((ind, idx) => (
+                        <span
+                          key={ind.id}
+                          style={{ top: `${idx * -14}px` }}
+                          className={`animate-float-indicator absolute left-1/2 whitespace-nowrap font-extrabold tracking-tight ${indicatorToneClass(ind.tone)}`}
+                        >
+                          {ind.text}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5 lg:gap-2.5">
+                    <EnemyPortrait
+                      name={enemy.name}
+                      isBoss={isBoss}
+                      isDead={!enemy.alive}
+                      size={isBoss ? 'sm' : 'xs'}
+                      className={isBoss ? 'lg:h-16 lg:w-16' : 'lg:h-12 lg:w-12'}
                     />
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
-                    <span>
-                      {isFocused
-                        ? '🎯 TARGET FOKUS'
-                        : enemy.enemyMechanic
-                          ? enemy.enemyMechanic.replaceAll('_', ' ')
-                          : enemy.role}
-                    </span>
-                    {enemy.slowActionsLeft > 0 && (
-                      <span className="text-sky-400">SLOW ({enemy.slowActionsLeft})</span>
-                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1 text-xs">
+                        <span
+                          className="truncate font-bold text-slate-100"
+                          title={isBoss ? `${enemy.name} [BOSS]` : enemy.name}
+                        >
+                          {enemy.name} {isBoss ? '[BOSS]' : ''}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-slate-300 lg:text-[11px]">
+                          {enemy.alive ? `${enemy.currentHp}/${enemy.maxHp}` : 'DEAD'}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full bg-[#A61C3C] transition-all"
+                          style={{ width: `${enemy.alive ? pct : 0}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                        <span
+                          className={`truncate ${isFocused ? 'font-bold text-[#C59B27]' : ''}`}
+                        >
+                          {isFocused
+                            ? '🎯 TARGET FOKUS'
+                            : enemy.enemyMechanic
+                              ? enemy.enemyMechanic.replaceAll('_', ' ')
+                              : enemy.role}
+                        </span>
+                        {enemy.slowActionsLeft > 0 && (
+                          <span className="shrink-0 text-sky-400">
+                            SLOW ({enemy.slowActionsLeft})
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </button>
               );
@@ -492,6 +680,7 @@ export function CombatArena() {
               };
               const selectable = targetMode === 'POTION' && ally.alive;
               const fx = fxMap[ally.id];
+              const unitIndicators = indicators[ally.id];
 
               return (
                 <button
@@ -499,19 +688,33 @@ export function CombatArena() {
                   type="button"
                   disabled={!selectable}
                   onClick={() => selectable && runCommand({ type: 'POTION', targetId: ally.id })}
-                  className={`rounded border p-2 text-left transition ${
+                  className={`relative rounded border p-2 text-left transition ${
                     !ally.alive
                       ? 'border-[#A61C3C]/50 bg-[#0B0F19]/60 opacity-50'
                       : selectable
                         ? 'cursor-pointer border-[#22C55E] bg-[#22C55E]/15 ring-1 ring-[#22C55E]'
                         : 'border-slate-700/80 bg-[#0B0F19]'
-                  } ${fx === 'hit' ? 'animate-hit' : fx === 'heal' ? 'animate-heal' : ''}`}
+                  } ${unitFxClass(fx)}`}
                 >
+                  {unitIndicators && unitIndicators.length > 0 && (
+                    <div className="pointer-events-none absolute inset-x-0 top-1 z-20">
+                      {unitIndicators.map((ind, idx) => (
+                        <span
+                          key={ind.id}
+                          style={{ top: `${idx * -14}px` }}
+                          className={`animate-float-indicator absolute left-1/2 whitespace-nowrap font-extrabold tracking-tight ${indicatorToneClass(ind.tone)}`}
+                        >
+                          {ind.text}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex items-center gap-1.5 lg:gap-2">
                     <HeroPortrait
                       hero={portraitHero}
                       size="xs"
                       isDead={!ally.alive}
+                      morale={ally.morale}
                       className="lg:h-9 lg:w-9"
                     />
                     <div className="min-w-0 flex-1">
@@ -747,7 +950,7 @@ export function CombatArena() {
       {!isOngoing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
           <div
-            className={`w-full max-w-md rounded-lg border bg-[#1B2230] p-5 shadow-2xl ${
+            className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-lg border bg-[#1B2230] p-5 shadow-2xl ${
               isVictory ? 'border-[#22C55E]' : 'border-[#A61C3C]'
             }`}
           >
@@ -757,13 +960,16 @@ export function CombatArena() {
               }`}
             >
               {combat.status === 'VICTORY'
-                ? `LANTAI ${combat.floor} TAKLUK!`
+                ? expeditionZone
+                  ? `${expeditionZone.name.toUpperCase()} BERSIH!`
+                  : `LANTAI ${combat.floor} TAKLUK!`
                 : combat.status === 'RETREATED'
                   ? 'EKSPEDISI MUNDUR'
                   : 'PARTY TUMBANG'}
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              {floorDef?.area} • Total {combat.allyActionCount} Aksi Sekutu
+              {expeditionZone ? `Reruntuhan Luar • ${expeditionZone.code}` : floorDef?.area} • Total{' '}
+              {combat.allyActionCount} Aksi Sekutu
             </p>
 
             {isVictory && (
@@ -772,23 +978,58 @@ export function CombatArena() {
                   <span className="text-slate-400">Gold</span>
                   <span className="font-bold text-[#C59B27]">+{rewardGold} G</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Gems</span>
-                  <span className="font-bold text-sky-400">+{rewardGems} Gem</span>
-                </div>
+                {!expeditionZone && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Gems</span>
+                    <span className="font-bold text-sky-400">+{rewardGems} Gem</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">EXP per Hero Selamat</span>
                   <span className="font-bold text-[#22C55E]">+{rewardExp} EXP</span>
                 </div>
-                {combat.isFirstClear && combat.floor === 5 && (
+                {!expeditionZone && combat.isFirstClear && combat.floor === 5 && (
                   <div className="rounded bg-[#22C55E]/15 px-2 py-1 font-bold text-[#22C55E]">
                     Bonus Boss F5: Mendapat 1× Dorm Free Voucher!
                   </div>
                 )}
-                {combat.floor === 10 && (
+                {!expeditionZone && combat.floor === 10 && (
                   <div className="rounded bg-[#C59B27]/20 px-2 py-1 font-bold text-[#C59B27]">
                     MENARA SELESAI! Rank Efisiensi (Hari {dayCount}):{' '}
-                    {efficiencyRank(dayCount)}
+                    {computeRunRank(dayCount)}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {expeditionZone && isVictory && (
+              <div className="mt-3">
+                {droppedEquipment ? (
+                  <div className="rounded border border-amber-400/70 bg-amber-500/10 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-amber-300">
+                        LOOT EQUIPMENT DITEMUKAN!
+                      </span>
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                        {EQUIPMENT_TIER_LABEL[droppedEquipment.tier]}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 font-bold text-slate-100">
+                      [{droppedEquipment.slot}] {droppedEquipment.name}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-sky-300">
+                      {formatEquipmentStats(droppedEquipment)}
+                    </div>
+                    {droppedEquipment.effect !== 'NONE' && (
+                      <div className="mt-1 text-[11px] text-amber-200">
+                        Pasif: {EQUIPMENT_EFFECT_META[droppedEquipment.effect].label} —{' '}
+                        {EQUIPMENT_EFFECT_META[droppedEquipment.effect].description}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs text-slate-400">
+                    Tidak ada equipment yang ditemukan — hanya membawa EXP &amp; Gold.
                   </div>
                 )}
               </div>
@@ -825,15 +1066,61 @@ export function CombatArena() {
               </div>
             )}
 
+            {equipmentFates.length > 0 && (
+              <div className="mt-3 space-y-2 rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
+                <div className="font-bold text-slate-200">
+                  Nasib Equipment Hero Gugur (Risiko 30% Hilang):
+                </div>
+                {savedEquipmentFates.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold text-[#22C55E]">
+                      Diselamatkan → Kembali ke Inventory ({savedEquipmentFates.length}):
+                    </div>
+                    <ul className="space-y-0.5 text-[11px] text-emerald-200">
+                      {savedEquipmentFates.map((f) => (
+                        <li key={f.item.id}>
+                          • [{f.item.slot}] {f.item.name} (milik {f.heroName})
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {lostEquipmentFates.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold text-rose-400">
+                      Hancur / Hilang Permanen ({lostEquipmentFates.length}):
+                    </div>
+                    <ul className="space-y-0.5 text-[11px] text-rose-300">
+                      {lostEquipmentFates.map((f) => (
+                        <li key={f.item.id}>
+                          • [{f.item.slot}] {f.item.name} (milik {f.heroName})
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 soundManager.play('click');
-                resolveCombat();
+                const res = resolveCombat();
+                if (
+                  res.ok &&
+                  !res.summary.expeditionZoneId &&
+                  res.summary.status === 'VICTORY' &&
+                  res.summary.floor === 10
+                ) {
+                  onFloor10Victory?.();
+                }
               }}
               className="mt-4 min-h-[44px] w-full rounded bg-[#C59B27] px-4 py-2.5 text-sm font-bold text-[#0B0F19] hover:bg-[#d8ad31]"
             >
-              Kembali ke Lobby
+              {!expeditionZone && isVictory && combat.floor === 10
+                ? 'Lihat Ringkasan Kemenangan'
+                : 'Kembali ke Lobby'}
             </button>
           </div>
         </div>

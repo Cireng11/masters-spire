@@ -1,14 +1,24 @@
-import { useMemo, useState } from 'react';
-import { Flame, Sparkles, Users } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Backpack, Coins, Flame, Shield, Sparkles, Sword, Users } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal';
-import { HeroCard, rarityColor, rarityStars } from '../components/HeroCard';
+import {
+  HeroCard,
+  equipmentTierColor,
+  rarityColor,
+  rarityStars,
+} from '../components/HeroCard';
 import { HeroPortrait } from '../components/HeroPortrait';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import {
+  EQUIPMENT_EFFECT_META,
+  EQUIPMENT_TIER_LABEL,
+  formatEquipmentStats,
+} from '../data/equipment';
 import { resolveDialogue } from '../engine/dialogueEngine';
 import { MAX_LEVEL, synthesisTransferExp } from '../engine/stats';
 import { MAX_SYNTH_BONUS_COUNT } from '../engine/synthesis';
 import { useGameStore } from '../store/useGameStore';
-import type { Hero, Rarity, Role } from '../types';
+import type { EquipmentSlot, Hero, Rarity, Role } from '../types';
 import { soundManager } from '../utils/soundManager';
 
 const ROLES: Array<'ALL' | Role> = ['ALL', 'TANK', 'WARRIOR', 'RANGER', 'MAGE', 'HEALER'];
@@ -18,17 +28,28 @@ export function RosterSynthesis() {
   const activeRoster = useGameStore((s) => s.activeRoster);
   const partyIds = useGameStore((s) => s.partyIds);
   const resources = useGameStore((s) => s.resources);
+  const inventory = useGameStore((s) => s.inventory ?? []);
   const togglePartyMember = useGameStore((s) => s.togglePartyMember);
   const synthesize = useGameStore((s) => s.synthesize);
+  const equipItem = useGameStore((s) => s.equipItem);
+  const unequipItem = useGameStore((s) => s.unequipItem);
+  const salvageItem = useGameStore((s) => s.salvageItem);
 
   const [roleFilter, setRoleFilter] = useState<'ALL' | Role>('ALL');
   const [rarityFilter, setRarityFilter] = useState<'ALL' | Rarity>('ALL');
+  const [sideTab, setSideTab] = useState<'synthesis' | 'equipment'>('synthesis');
+  const [slotFilter, setSlotFilter] = useState<'ALL' | EquipmentSlot>('ALL');
   const [mainHeroId, setMainHeroId] = useState<string>('');
+  const [equipHeroId, setEquipHeroId] = useState<string>('');
   const [fodderIds, setFodderIds] = useState<string[]>([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [feedback, setFeedback] = useState<{ text: string; dialogue?: string; isErr?: boolean } | null>(
-    null,
-  );
+  const [feedback, setFeedback] = useState<{
+    text: string;
+    dialogue?: string;
+    isErr?: boolean;
+  } | null>(null);
+
+  const sidePanelRef = useRef<HTMLElement>(null);
 
   const aliveRoster = useMemo(
     () => activeRoster.filter((h) => h.status === 'ALIVE'),
@@ -46,6 +67,20 @@ export function RosterSynthesis() {
   );
 
   const mainHero = aliveRoster.find((h) => h.id === mainHeroId) ?? null;
+  const equipHero =
+    aliveRoster.find((h) => h.id === equipHeroId) ??
+    aliveRoster.find((h) => partyIds.includes(h.id)) ??
+    aliveRoster[0] ??
+    null;
+
+  const filteredInventory = useMemo(
+    () =>
+      inventory
+        .filter((item) => slotFilter === 'ALL' || item.slot === slotFilter)
+        .sort((a, b) => b.tier - a.tier || a.slot.localeCompare(b.slot)),
+    [inventory, slotFilter],
+  );
+
   const fodders = fodderIds
     .map((id) => aliveRoster.find((h) => h.id === id))
     .filter((h): h is Hero => h !== undefined && h.id !== mainHeroId && !partyIds.includes(h.id));
@@ -67,12 +102,14 @@ export function RosterSynthesis() {
     return { hp, atk, slotsUsed: slots - mainHero.synthBonusCount };
   }, [mainHero, fodders]);
 
+  const isMainAtMaxLevel = Boolean(mainHero && mainHero.level >= MAX_LEVEL[mainHero.rarity]);
+  const sameStarFodderCount = mainHero
+    ? fodders.filter((f) => f.rarity === mainHero.rarity).length
+    : 0;
   const willPromote = Boolean(
-    mainHero &&
-      mainHero.level >= MAX_LEVEL[mainHero.rarity] &&
-      mainHero.rarity < 4 &&
-      fodders.filter((f) => f.rarity === mainHero.rarity).length >= 2,
+    mainHero && isMainAtMaxLevel && mainHero.rarity < 4 && sameStarFodderCount >= 2,
   );
+  const nextRarity = mainHero && mainHero.rarity < 4 ? ((mainHero.rarity + 1) as Rarity) : null;
 
   const canSynthesize = Boolean(
     mainHero && fodders.length >= 1 && fodders.length <= 3 && resources.gold >= goldCost,
@@ -94,6 +131,16 @@ export function RosterSynthesis() {
     soundManager.play('click');
     setMainHeroId((prev) => (prev === heroId ? '' : heroId));
     setFodderIds((prev) => prev.filter((id) => id !== heroId));
+    setSideTab('synthesis');
+  };
+
+  const handleSelectEquipHero = (heroId: string) => {
+    soundManager.play('click');
+    setEquipHeroId(heroId);
+    setSideTab('equipment');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      sidePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   const handleToggleFodder = (heroId: string) => {
@@ -103,6 +150,47 @@ export function RosterSynthesis() {
       if (prev.includes(heroId)) return prev.filter((id) => id !== heroId);
       if (prev.length >= 3) return prev;
       return [...prev, heroId];
+    });
+    setSideTab('synthesis');
+  };
+
+  const handleEquip = (itemId: string) => {
+    if (!equipHero) return;
+    const item = inventory.find((i) => i.id === itemId);
+    const res = equipItem(equipHero.id, itemId);
+    if (!res.ok) {
+      setFeedback({ text: res.reason, isErr: true });
+      return;
+    }
+    soundManager.play('click');
+    setFeedback({
+      text: `${item?.name ?? 'Equipment'} dipasang pada ${equipHero.name}.`,
+    });
+  };
+
+  const handleUnequip = (slot: EquipmentSlot) => {
+    if (!equipHero) return;
+    const res = unequipItem(equipHero.id, slot);
+    if (!res.ok) {
+      setFeedback({ text: res.reason, isErr: true });
+      return;
+    }
+    soundManager.play('click');
+    setFeedback({
+      text: `Slot ${slot === 'WEAPON' ? 'Weapon' : 'Armor'} milik ${equipHero.name} dilepas ke Inventory.`,
+    });
+  };
+
+  const handleSalvage = (itemId: string) => {
+    const item = inventory.find((i) => i.id === itemId);
+    const res = salvageItem(itemId);
+    if (!res.ok) {
+      setFeedback({ text: res.reason, isErr: true });
+      return;
+    }
+    soundManager.play('click');
+    setFeedback({
+      text: `${item?.name ?? 'Item'} dijual (Salvage) untuk +${res.goldGained} Gold.`,
     });
   };
 
@@ -123,7 +211,7 @@ export function RosterSynthesis() {
       setFeedback({ text: res.reason, isErr: true });
       return;
     }
-    soundManager.play(res.promoted ? 'victory' : 'command');
+    soundManager.play('synthesis');
     setFodderIds([]);
     const titleChanged = res.promoted && res.newName !== res.previousName;
     const promoText = res.promoted
@@ -215,15 +303,27 @@ export function RosterSynthesis() {
                 const inParty = partyIds.includes(hero.id);
                 const isMain = mainHeroId === hero.id;
                 const isFodder = fodderIds.includes(hero.id);
+                const isEquipTarget = sideTab === 'equipment' && equipHero?.id === hero.id;
+                const readyUpStar = hero.rarity < 4 && hero.level >= MAX_LEVEL[hero.rarity];
                 return (
                   <HeroCard
                     key={hero.id}
                     hero={hero}
                     inParty={inParty}
-                    selected={isMain || isFodder}
-                    badge={isMain ? 'UTAMA' : isFodder ? 'TUMBAL' : undefined}
+                    selected={isMain || isFodder || isEquipTarget}
+                    badge={
+                      isMain
+                        ? 'UTAMA'
+                        : isFodder
+                          ? 'TUMBAL'
+                          : isEquipTarget
+                            ? 'EQUIP'
+                            : readyUpStar
+                              ? '⭐ SIAP UP STAR'
+                              : undefined
+                    }
                     action={
-                      <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                      <div className="grid grid-cols-4 gap-1 text-[11px]">
                         <button
                           type="button"
                           onClick={() => handleToggleParty(hero.id)}
@@ -233,7 +333,18 @@ export function RosterSynthesis() {
                               : 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-slate-400'
                           }`}
                         >
-                          {inParty ? 'Keluar' : '+ Party'}
+                          {inParty ? 'Keluar' : '+Party'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectEquipHero(hero.id)}
+                          className={`min-h-[34px] rounded border font-semibold transition ${
+                            isEquipTarget
+                              ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+                              : 'border-slate-600 bg-[#0B0F19] text-sky-300 hover:border-sky-400'
+                          }`}
+                        >
+                          Equip
                         </button>
                         <button
                           type="button"
@@ -244,7 +355,7 @@ export function RosterSynthesis() {
                               : 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-[#C59B27]'
                           }`}
                         >
-                          {isMain ? 'Utama ✓' : 'Utama'}
+                          {isMain ? 'Utama✓' : 'Utama'}
                         </button>
                         <button
                           type="button"
@@ -256,7 +367,7 @@ export function RosterSynthesis() {
                               : 'border-slate-600 bg-[#0B0F19] text-rose-300 hover:border-[#A61C3C]'
                           }`}
                         >
-                          {isFodder ? 'Tumbal ✓' : 'Tumbal'}
+                          {isFodder ? 'Tumbal✓' : 'Tumbal'}
                         </button>
                       </div>
                     }
@@ -267,144 +378,411 @@ export function RosterSynthesis() {
           )}
         </section>
 
-        {/* Synthesis Chamber */}
-        <aside className="lg:col-span-4">
-          <div className="sticky top-16 space-y-3 rounded-lg border border-[#A61C3C]/60 bg-[#1B2230] p-4">
-            <div className="flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-rose-200">
-                <Flame className="h-4 w-4 text-[#A61C3C]" />
-                Synthesis Chamber
-              </h2>
-              <span className="text-[11px] text-slate-400">+0 Hari</span>
+        {/* Right Panel: Synthesis Chamber & Equipment/Inventory */}
+        <aside ref={sidePanelRef} className="lg:col-span-4">
+          <div className="sticky top-16 space-y-3 rounded-lg border border-slate-700/80 bg-[#1B2230] p-3.5 sm:p-4">
+            {/* Panel Switcher */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.play('click');
+                  setSideTab('synthesis');
+                }}
+                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded border text-xs font-bold transition ${
+                  sideTab === 'synthesis'
+                    ? 'border-[#A61C3C] bg-[#A61C3C] text-white'
+                    : 'border-slate-700 bg-[#0B0F19] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <Flame className="h-3.5 w-3.5" />
+                Synthesis
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.play('click');
+                  setSideTab('equipment');
+                }}
+                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded border text-xs font-bold transition ${
+                  sideTab === 'equipment'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/50'
+                    : 'border-slate-700 bg-[#0B0F19] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <Backpack className="h-3.5 w-3.5" />
+                Equipment ({inventory.length})
+              </button>
             </div>
 
-            <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
-              <div className="text-[11px] text-slate-400">Hero Utama</div>
-              {mainHero ? (
-                <div className="mt-1.5 flex items-center gap-3">
-                  <HeroPortrait hero={mainHero} size="lg" />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className="min-w-0 flex-1 truncate font-bold text-slate-100"
-                        title={mainHero.name}
-                      >
-                        {mainHero.name}
-                      </span>
-                      <span className={`shrink-0 font-bold ${rarityColor(mainHero.rarity)}`}>
-                        {rarityStars(mainHero.rarity)}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                      <span className="rounded border border-slate-700/80 bg-[#1B2230] px-1.5 py-0.5 text-[10px] text-slate-300">
-                        {ARCHETYPE_BY_ID[mainHero.archetypeId]?.name ?? mainHero.archetypeId}
-                      </span>
-                      <span>
-                        Lv.{mainHero.level}/{MAX_LEVEL[mainHero.rarity]}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Bonus Sintesis: {mainHero.synthBonusCount}/{MAX_SYNTH_BONUS_COUNT} (+
-                      {mainHero.synthBonusHp} HP, +{mainHero.synthBonusAtk} ATK)
-                    </div>
-                  </div>
+            {sideTab === 'synthesis' ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-rose-200">
+                    <Flame className="h-4 w-4 text-[#A61C3C]" />
+                    Synthesis Chamber
+                  </h2>
+                  <span className="text-[11px] text-slate-400">+0 Hari</span>
                 </div>
-              ) : (
-                <div className="mt-1 text-slate-500">Pilih 1 Hero Utama dari roster.</div>
-              )}
-            </div>
 
-            <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>Hero Tumbal ({fodders.length}/3)</span>
-                {fodders.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setFodderIds([])}
-                    className="text-rose-400 hover:underline"
-                  >
-                    Bersihkan
-                  </button>
-                )}
-              </div>
-              {fodders.length === 0 ? (
-                <div className="mt-1 text-slate-500">
-                  Pilih 1–3 hero cadangan (bukan di Active Party).
-                </div>
-              ) : (
-                <ul className="mt-1.5 space-y-1.5">
-                  {fodders.map((f) => (
-                    <li key={f.id} className="flex items-center justify-between gap-2 text-rose-200">
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <HeroPortrait hero={f} size="xs" />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium" title={f.name}>
-                            {f.name}
+                <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
+                  <div className="text-[11px] text-slate-400">Hero Utama</div>
+                  {mainHero ? (
+                    <div className="mt-1.5 space-y-2">
+                      <div className="flex items-center gap-3">
+                        <HeroPortrait hero={mainHero} size="lg" morale={mainHero.morale} />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className="min-w-0 flex-1 truncate font-bold text-slate-100"
+                              title={mainHero.name}
+                            >
+                              {mainHero.name}
+                            </span>
+                            <span className={`shrink-0 font-bold ${rarityColor(mainHero.rarity)}`}>
+                              {rarityStars(mainHero.rarity)}
+                            </span>
                           </div>
-                          <div className="truncate text-[10px] text-slate-400">
-                            {ARCHETYPE_BY_ID[f.archetypeId]?.name ?? f.archetypeId} • Lv.{f.level}
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                            <span className="rounded border border-slate-700/80 bg-[#1B2230] px-1.5 py-0.5 text-[10px] text-slate-300">
+                              {ARCHETYPE_BY_ID[mainHero.archetypeId]?.name ?? mainHero.archetypeId}
+                            </span>
+                            <span>
+                              Lv.{mainHero.level}/{MAX_LEVEL[mainHero.rarity]}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Bonus Sintesis: {mainHero.synthBonusCount}/{MAX_SYNTH_BONUS_COUNT} (+
+                            {mainHero.synthBonusHp} HP, +{mainHero.synthBonusAtk} ATK)
                           </div>
                         </div>
                       </div>
-                      <span className="shrink-0 text-[11px] text-slate-400">
-                        {rarityStars(f.rarity)} • +{synthesisTransferExp(f)} EXP
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
 
-            {mainHero && fodders.length > 0 && (
-              <div className="space-y-1.5 rounded border border-[#C59B27]/40 bg-[#0B0F19] p-3 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Biaya Gold</span>
-                  <span
-                    className={
-                      resources.gold >= goldCost ? 'font-bold text-[#C59B27]' : 'font-bold text-rose-400'
-                    }
-                  >
-                    {goldCost} Gold
-                  </span>
+                      {/* Up Star (Promote) Indicator Banner */}
+                      {mainHero.rarity < 4 ? (
+                        isMainAtMaxLevel ? (
+                          <div className="rounded border border-amber-400/70 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-bold text-amber-200">
+                            ⭐ SIAP UP STAR! Pilih 2 tumbal {mainHero.rarity}★ untuk Promote ke{' '}
+                            {mainHero.rarity + 1}★
+                          </div>
+                        ) : (
+                          <div className="rounded border border-slate-700 bg-[#1B2230] px-2.5 py-1.5 text-[11px] text-slate-300">
+                            Up Star: Capai Lv.{MAX_LEVEL[mainHero.rarity]} + tumbalkan 2 hero{' '}
+                            {mainHero.rarity}★ untuk Promote ke {mainHero.rarity + 1}★
+                          </div>
+                        )
+                      ) : (
+                        <div className="rounded border border-fuchsia-500/40 bg-fuchsia-500/10 px-2.5 py-1 text-[11px] font-semibold text-fuchsia-300">
+                          ★ Bintang Maksimal (4★ • Max Lv.25)
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-slate-500">Pilih 1 Hero Utama dari roster.</div>
+                  )}
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Transfer EXP</span>
-                  <span className="font-bold text-[#22C55E]">+{expPreview} EXP</span>
+
+                <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Hero Tumbal ({fodders.length}/3)</span>
+                    {fodders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFodderIds([])}
+                        className="text-rose-400 hover:underline"
+                      >
+                        Bersihkan
+                      </button>
+                    )}
+                  </div>
+                  {fodders.length === 0 ? (
+                    <div className="mt-1 text-slate-500">
+                      Pilih 1–3 hero cadangan (bukan di Active Party).
+                    </div>
+                  ) : (
+                    <ul className="mt-1.5 space-y-1.5">
+                      {fodders.map((f) => (
+                        <li
+                          key={f.id}
+                          className="flex items-center justify-between gap-2 text-rose-200"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <HeroPortrait hero={f} size="xs" morale={f.morale} />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium" title={f.name}>
+                                {f.name}
+                              </div>
+                              <div className="truncate text-[10px] text-slate-400">
+                                {ARCHETYPE_BY_ID[f.archetypeId]?.name ?? f.archetypeId} • Lv.
+                                {f.level}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[11px] text-slate-400">
+                            {rarityStars(f.rarity)} • +{synthesisTransferExp(f)} EXP
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Bonus Stat Permanen</span>
-                  <span className="font-semibold text-sky-300">
-                    +{bonusPreview.hp} HP / +{bonusPreview.atk} ATK
-                  </span>
-                </div>
-                {willPromote && (
-                  <div className="mt-1 flex items-center gap-1.5 rounded bg-[#C59B27]/20 px-2 py-1 font-bold text-[#C59B27]">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    PROMOTE: {mainHero.rarity}★ → {mainHero.rarity + 1}★!
+
+                {mainHero && fodders.length > 0 && (
+                  <div className="space-y-1.5 rounded border border-[#C59B27]/40 bg-[#0B0F19] p-3 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Biaya Gold</span>
+                      <span
+                        className={
+                          resources.gold >= goldCost
+                            ? 'font-bold text-[#C59B27]'
+                            : 'font-bold text-rose-400'
+                        }
+                      >
+                        {goldCost} Gold
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Transfer EXP</span>
+                      <span className="font-bold text-[#22C55E]">+{expPreview} EXP</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Bonus Stat Permanen</span>
+                      <span className="font-semibold text-sky-300">
+                        +{bonusPreview.hp} HP / +{bonusPreview.atk} ATK
+                      </span>
+                    </div>
+                    {willPromote && nextRarity && (
+                      <div className="mt-1 space-y-0.5 rounded border border-amber-400/60 bg-amber-500/20 px-2.5 py-1.5 text-amber-200">
+                        <div className="flex items-center gap-1.5 font-extrabold text-amber-300">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          PROMOTE: {mainHero.rarity}★ → {nextRarity}★!
+                        </div>
+                        <div className="text-[11px]">
+                          Max Level: Lv.{MAX_LEVEL[mainHero.rarity]} → Lv.{MAX_LEVEL[nextRarity]}
+                        </div>
+                      </div>
+                    )}
+                    <div className="pt-1 text-[11px] text-rose-300">
+                      Penalti Morale: -{5 * fodders.length} seluruh roster (Penakut -
+                      {8 * fodders.length}; Loyal &amp; Egois kebal).
+                    </div>
                   </div>
                 )}
-                <div className="pt-1 text-[11px] text-rose-300">
-                  Penalti Morale: -{5 * fodders.length} seluruh roster (Penakut -{8 * fodders.length}
-                  ; Loyal &amp; Egois kebal).
+
+                <button
+                  type="button"
+                  disabled={!canSynthesize}
+                  onClick={() => setConfirmOpen(true)}
+                  className={`min-h-[44px] w-full rounded px-4 py-2.5 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    willPromote && nextRarity
+                      ? 'bg-gradient-to-r from-amber-500 to-[#C59B27] text-[#0B0F19] hover:from-amber-400 hover:to-[#d8ad31]'
+                      : 'bg-[#A61C3C] text-white hover:bg-[#be2246]'
+                  }`}
+                >
+                  {willPromote && nextRarity
+                    ? `⭐ PROMOTE KE ${nextRarity}★ (${goldCost} Gold)`
+                    : `Eksekusi Synthesis (${goldCost} Gold)`}
+                </button>
+              </div>
+            ) : (
+              /* EQUIPMENT & INVENTORY PANEL */
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-sky-200">
+                    <Backpack className="h-4 w-4 text-sky-400" />
+                    Equipment &amp; Inventory
+                  </h2>
+                  <span className="text-[11px] text-slate-400">2 Slot / Hero</span>
+                </div>
+
+                {/* Selected Hero & 2 Equipment Slots */}
+                <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
+                  {equipHero ? (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <HeroPortrait hero={equipHero} size="sm" morale={equipHero.morale} />
+                          <div className="min-w-0">
+                            <div className="truncate font-bold text-slate-100">
+                              {equipHero.name}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              {equipHero.role} • Lv.{equipHero.level} •{' '}
+                              <span className={rarityColor(equipHero.rarity)}>
+                                {rarityStars(equipHero.rarity)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <select
+                          aria-label="Pilih Hero untuk Equipment"
+                          value={equipHero.id}
+                          onChange={(e) => setEquipHeroId(e.target.value)}
+                          className="max-w-[125px] rounded border border-slate-700 bg-[#1B2230] px-1.5 py-1 text-[11px] text-slate-200"
+                        >
+                          {aliveRoster.map((h) => (
+                            <option key={h.id} value={h.id}>
+                              {h.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* 2 Slots: Weapon & Armor */}
+                      {(['WEAPON', 'ARMOR'] as const).map((slot) => {
+                        const item =
+                          slot === 'WEAPON'
+                            ? equipHero.equipment?.weapon
+                            : equipHero.equipment?.armor;
+                        return (
+                          <div
+                            key={slot}
+                            className={`rounded border p-2 ${
+                              item
+                                ? equipmentTierColor(item.tier)
+                                : 'border-dashed border-slate-700 bg-[#1B2230]/50 text-slate-400'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5 font-bold">
+                                {slot === 'WEAPON' ? (
+                                  <Sword className="h-3.5 w-3.5 shrink-0" />
+                                ) : (
+                                  <Shield className="h-3.5 w-3.5 shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {item
+                                    ? item.name
+                                    : slot === 'WEAPON'
+                                      ? 'Slot Weapon (Kosong)'
+                                      : 'Slot Armor (Kosong)'}
+                                </span>
+                              </div>
+                              {item && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUnequip(slot)}
+                                  className="shrink-0 rounded border border-slate-600 bg-[#0B0F19] px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-rose-400 hover:text-rose-200"
+                                >
+                                  Lepas
+                                </button>
+                              )}
+                            </div>
+                            {item && (
+                              <div className="mt-1 space-y-0.5 text-[10px] opacity-90">
+                                <div>
+                                  {EQUIPMENT_TIER_LABEL[item.tier]} • {formatEquipmentStats(item)}
+                                </div>
+                                {item.effect !== 'NONE' && (
+                                  <div className="text-amber-200">
+                                    {EQUIPMENT_EFFECT_META[item.effect].label}:{' '}
+                                    {EQUIPMENT_EFFECT_META[item.effect].description}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="text-slate-500">Belum ada hero aktif.</div>
+                  )}
+                </div>
+
+                {/* Inventory List */}
+                <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-200">
+                      Inventory ({inventory.length})
+                    </span>
+                    <div className="flex gap-1 text-[10px]">
+                      {(['ALL', 'WEAPON', 'ARMOR'] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setSlotFilter(f)}
+                          className={`rounded border px-2 py-0.5 font-semibold ${
+                            slotFilter === f
+                              ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                              : 'border-slate-700 bg-[#1B2230] text-slate-400'
+                          }`}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {filteredInventory.length === 0 ? (
+                    <div className="rounded border border-dashed border-slate-800 py-5 text-center text-[11px] text-slate-500">
+                      Inventory kosong. Berburu Equipment di tab{' '}
+                      <span className="text-amber-300">Reruntuhan Luar</span> di Lobby!
+                    </div>
+                  ) : (
+                    <div className="max-h-[340px] space-y-2 overflow-y-auto pr-0.5">
+                      {filteredInventory.map((item) => (
+                        <div
+                          key={item.id}
+                          className={`rounded border p-2 ${equipmentTierColor(item.tier)}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1 font-bold">
+                                {item.slot === 'WEAPON' ? (
+                                  <Sword className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <Shield className="h-3 w-3 shrink-0" />
+                                )}
+                                <span className="truncate">{item.name}</span>
+                              </div>
+                              <div className="text-[10px] opacity-85">
+                                {EQUIPMENT_TIER_LABEL[item.tier]} • {formatEquipmentStats(item)}
+                              </div>
+                              {item.effect !== 'NONE' && (
+                                <div className="mt-0.5 text-[10px] text-amber-200">
+                                  {EQUIPMENT_EFFECT_META[item.effect].label} —{' '}
+                                  {EQUIPMENT_EFFECT_META[item.effect].description}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px]">
+                            <button
+                              type="button"
+                              disabled={!equipHero}
+                              onClick={() => handleEquip(item.id)}
+                              className="min-h-[32px] rounded bg-sky-500/25 px-2 py-1 font-bold text-sky-100 hover:bg-sky-500/40 disabled:opacity-40"
+                            >
+                              Pasang
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSalvage(item.id)}
+                              className="flex min-h-[32px] items-center justify-center gap-1 rounded border border-[#C59B27]/50 bg-[#0B0F19]/80 px-2 py-1 font-semibold text-[#C59B27] hover:bg-[#C59B27]/15"
+                            >
+                              <Coins className="h-3 w-3" />
+                              Jual (+{item.sellGold}G)
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
-
-            <button
-              type="button"
-              disabled={!canSynthesize}
-              onClick={() => setConfirmOpen(true)}
-              className="min-h-[44px] w-full rounded bg-[#A61C3C] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#be2246] disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Eksekusi Synthesis ({goldCost} Gold)
-            </button>
           </div>
         </aside>
       </div>
 
       <ConfirmModal
         open={confirmOpen}
-        title="Konfirmasi Pengorbanan Synthesis"
+        title={
+          willPromote && nextRarity
+            ? `Konfirmasi Promote ke ${nextRarity}★`
+            : 'Konfirmasi Pengorbanan Synthesis'
+        }
         description={
           mainHero
             ? `Korbankan ${fodders.length} hero tumbal untuk memperkuat ${mainHero.name}?`
@@ -414,11 +792,13 @@ export function RosterSynthesis() {
           `Tumbal hilang PERMANEN: ${fodders.map((f) => `${f.name} (${rarityStars(f.rarity)})`).join(', ')}`,
           `Biaya: ${goldCost} Gold | Transfer: +${expPreview} EXP`,
           `Seluruh roster aktif terkena -${5 * fodders.length} Morale (Penakut -${8 * fodders.length}).`,
-          ...(willPromote && mainHero
-            ? [`PROMOTE AKTIF: ${mainHero.name} naik ke ${mainHero.rarity + 1}★!`]
+          ...(willPromote && mainHero && nextRarity
+            ? [
+                `PROMOTE AKTIF: ${mainHero.name} naik ke ${nextRarity}★ (Max Lv.${MAX_LEVEL[nextRarity]})!`,
+              ]
             : []),
         ]}
-        confirmLabel="Korbankan"
+        confirmLabel={willPromote && nextRarity ? `⭐ Promote ke ${nextRarity}★` : 'Korbankan'}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={handleConfirmSynthesis}
       />

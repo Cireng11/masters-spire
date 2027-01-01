@@ -22,11 +22,18 @@ export const floorExpPerHero = (floor: number, isFirstClear: boolean): number =>
 export function computeHeroStats(hero: Hero, arch: Archetype) {
   const promoteRatio = STAR_MULT[hero.rarity] / STAR_MULT[arch.baseRarity];
   const lvOffset = hero.level - 1;
+  const weapon = hero.equipment?.weapon;
+  const armor = hero.equipment?.armor;
+  const eqHp = (weapon?.bonusHp ?? 0) + (armor?.bonusHp ?? 0);
+  const eqAtk = (weapon?.bonusAtk ?? 0) + (armor?.bonusAtk ?? 0);
+  const eqDef = (weapon?.bonusDef ?? 0) + (armor?.bonusDef ?? 0);
+  const eqSpd = (weapon?.bonusSpd ?? 0) + (armor?.bonusSpd ?? 0);
+
   return {
-    maxHp: Math.round(arch.baseHp * promoteRatio * (1 + 0.12 * lvOffset)) + hero.synthBonusHp,
-    atk: Math.round(arch.baseAtk * promoteRatio * (1 + 0.1 * lvOffset)) + hero.synthBonusAtk,
-    def: Math.round(arch.baseDef * promoteRatio * (1 + 0.1 * lvOffset)),
-    spd: arch.baseSpd + Math.floor(lvOffset / 3) + (hero.rarity === 4 ? 1 : 0),
+    maxHp: Math.round(arch.baseHp * promoteRatio * (1 + 0.12 * lvOffset)) + hero.synthBonusHp + eqHp,
+    atk: Math.round(arch.baseAtk * promoteRatio * (1 + 0.1 * lvOffset)) + hero.synthBonusAtk + eqAtk,
+    def: Math.round(arch.baseDef * promoteRatio * (1 + 0.1 * lvOffset)) + eqDef,
+    spd: arch.baseSpd + Math.floor(lvOffset / 3) + (hero.rarity === 4 ? 1 : 0) + eqSpd,
   };
 }
 
@@ -152,4 +159,13 @@ export function getDormCost(activeRoster: Hero[], useVoucher = false): number {
     return hero.currentHp < computeHeroStats(hero, arch).maxHp;
   }).length;
   return 50 + 30 * injuredCount;
+}
+
+export type RunRank = 'S' | 'A' | 'B' | 'C';
+
+export function computeRunRank(dayCount: number): RunRank {
+  if (dayCount <= 25) return 'S';
+  if (dayCount <= 35) return 'A';
+  if (dayCount <= 50) return 'B';
+  return 'C';
 }

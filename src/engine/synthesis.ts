@@ -107,6 +107,13 @@ export function synthesizeHeroes(
   }
 
   const fodderSet = new Set(uniqueFodderIds);
+  const returnedEquipment = fodders.flatMap((f) => {
+    const items = [];
+    if (f.equipment?.weapon) items.push(f.equipment.weapon);
+    if (f.equipment?.armor) items.push(f.equipment.armor);
+    return items;
+  });
+
   const remainingRoster = state.activeRoster
     .filter((h) => !fodderSet.has(h.id))
     .map((h) => {
@@ -130,6 +137,7 @@ export function synthesizeHeroes(
         gold: state.resources.gold - goldCost,
       },
       activeRoster: remainingRoster,
+      inventory: [...(state.inventory ?? []), ...returnedEquipment],
     },
   };
 }

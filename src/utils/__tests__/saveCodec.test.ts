@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createEquipmentInstance } from '../../data/equipment';
 import { INITIAL_GAME_STATE, type GameState, type Hero } from '../../types';
 import { GameStateSchema, decodeSave, encodeSave } from '../saveCodec';
 
@@ -120,5 +121,70 @@ describe('saveCodec backward compatibility & gender validation', () => {
     };
     const invalidRes = decodeSave(toBase64(JSON.stringify(invalidPayload)));
     expect(invalidRes.ok).toBe(false);
+  });
+
+  it('accepts legacy saves without equipment or inventory fields and round-trips new equipment saves', () => {
+    const legacyRawState = {
+      version: '1.5.0',
+      mode: 'NORMAL' as const,
+      dayCount: 4,
+      resources: { gold: 300, gems: 200, pityCounter: 2 },
+      highestFloorCleared: 2,
+      dormFreeVoucher: false,
+      activeRoster: [
+        {
+          id: 'old_hero',
+          archetypeId: 'footman',
+          name: 'Old Hero',
+          rarity: 1 as const,
+          role: 'WARRIOR' as const,
+          level: 4,
+          exp: 10,
+          currentHp: 100,
+          synthBonusCount: 0,
+          synthBonusHp: 0,
+          synthBonusAtk: 0,
+          morale: 75,
+          traits: ['Loyal'],
+          status: 'ALIVE' as const,
+          killCount: 3,
+        },
+      ],
+      partyIds: ['old_hero'],
+      fallenRoster: [],
+      activeCombatState: null,
+      settings: { combatSpeed: 1 as const, soundEnabled: true },
+    };
+
+    const legacyDecoded = decodeSave(toBase64(JSON.stringify(legacyRawState)));
+    expect(legacyDecoded.ok).toBe(true);
+    if (!legacyDecoded.ok) return;
+    expect(legacyDecoded.state.inventory).toEqual([]);
+    expect(legacyDecoded.state.activeRoster[0].equipment).toBeUndefined();
+
+    // Round-trip save containing hero equipment and inventory
+    const weapon = createEquipmentInstance('abyssal_reaver', () => 0.1);
+    const armor = createEquipmentInstance('plague_doctor_coat', () => 0.2);
+    const invItem = createEquipmentInstance('iron_shortsword', () => 0.3);
+
+    const modernState: GameState = {
+      ...legacyDecoded.state,
+      activeRoster: [
+        {
+          ...legacyDecoded.state.activeRoster[0],
+          equipment: { weapon, armor },
+        },
+      ],
+      inventory: [invItem],
+    };
+
+    const encoded = encodeSave(modernState);
+    const decoded = decodeSave(encoded);
+    expect(decoded.ok).toBe(true);
+    if (!decoded.ok) return;
+    expect(decoded.state.activeRoster[0].equipment?.weapon?.templateId).toBe('abyssal_reaver');
+    expect(decoded.state.activeRoster[0].equipment?.armor?.templateId).toBe('plague_doctor_coat');
+    expect(decoded.state.inventory).toHaveLength(1);
+    expect(decoded.state.inventory?.[0].templateId).toBe('iron_shortsword');
   });
 });

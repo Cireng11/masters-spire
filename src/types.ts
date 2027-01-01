@@ -2,6 +2,46 @@ export type Role = 'TANK' | 'WARRIOR' | 'RANGER' | 'MAGE' | 'HEALER';
 export type Rarity = 1 | 2 | 3 | 4;
 export type Gender = 'M' | 'F';
 
+export type EquipmentSlot = 'WEAPON' | 'ARMOR';
+export type EquipmentTier = 1 | 2 | 3;
+export type EquipmentEffect =
+  | 'NONE'
+  | 'ARMOR_PIERCE_25'
+  | 'PLAGUE_WARD_60'
+  | 'VAMPIRIC_10'
+  | 'BULWARK_AGGRO';
+
+export interface EquipmentItem {
+  id: string;
+  templateId: string;
+  name: string;
+  slot: EquipmentSlot;
+  tier: EquipmentTier;
+  bonusHp: number;
+  bonusAtk: number;
+  bonusDef: number;
+  bonusSpd: number;
+  effect: EquipmentEffect;
+  sellGold: number;
+}
+
+export interface HeroEquipment {
+  weapon?: EquipmentItem | null;
+  armor?: EquipmentItem | null;
+}
+
+export interface EquipmentFate {
+  heroId: string;
+  heroName: string;
+  item: EquipmentItem;
+  status: 'LOST' | 'SAVED';
+}
+
+export interface CombatOutcomeSnapshot {
+  droppedEquipment: EquipmentItem | null;
+  equipmentFates: EquipmentFate[];
+}
+
 // Mutually exclusive trait pairs enforced in gachaEngine.ts (also forbid duplicate trait1 === trait2)
 export const TRAIT_CONFLICTS: [string, string][] = [
   ['Penakut', 'Nekat'],
@@ -51,9 +91,10 @@ export interface Hero {
   morale: number; // 0–100 (default on recruit: 75)
   traits: string[]; // 1–2 Trait IDs (no duplicates, no TRAIT_CONFLICTS)
   isAnomaly?: boolean; // Future-proof Backlog v1.1
+  equipment?: HeroEquipment;
   status: 'ALIVE' | 'DEAD' | 'SYNTHESIZED';
   killCount: number;
-  deathInfo?: { floor: number; killedBy: string; day: number };
+  deathInfo?: { floor: number; killedBy: string; day: number; locationLabel?: string };
 }
 
 export type EnemyClass = 'MELEE' | 'RANGED' | 'BOSS';
@@ -85,7 +126,9 @@ export interface CombatUnitSnapshot {
   poisonActionsLeft: number;
   slowActionsLeft: number;
   tabahUsed: boolean;
+  killsInCombat?: number;
   enemyMechanic?: EnemyMechanic;
+  equipmentEffects?: EquipmentEffect[];
 }
 
 export interface CombatLogEntry {
@@ -98,6 +141,7 @@ export interface CombatLogEntry {
 export interface ActiveCombatState {
   floor: number;
   isFirstClear: boolean;
+  expeditionZoneId?: string;
   allyActionCount: number;
   cp: number;
   commandCooldownActionsLeft: number;
@@ -107,6 +151,7 @@ export interface ActiveCombatState {
   units: CombatUnitSnapshot[];
   logs: CombatLogEntry[];
   status?: 'ONGOING' | 'VICTORY' | 'DEFEAT' | 'RETREATED';
+  outcome?: CombatOutcomeSnapshot;
 }
 
 export interface GameState {
@@ -119,6 +164,7 @@ export interface GameState {
   activeRoster: Hero[];
   partyIds: string[];
   fallenRoster: Hero[];
+  inventory?: EquipmentItem[];
   activeCombatState: ActiveCombatState | null;
   proceduralTraits?: Record<string, TraitDefinition>; // Backlog v1.1 save-safe map
   settings: { combatSpeed: 1 | 2; soundEnabled: boolean };
@@ -134,6 +180,7 @@ export const INITIAL_GAME_STATE: GameState = {
   activeRoster: [],
   partyIds: [],
   fallenRoster: [],
+  inventory: [],
   activeCombatState: null,
   proceduralTraits: {},
   settings: { combatSpeed: 1, soundEnabled: true },
