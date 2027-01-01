@@ -1,0 +1,557 @@
+import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import { FLOOR_BY_NUMBER } from '../data/floors';
+import type {
+  ActiveCombatState,
+  CombatLogEntry,
+  CombatUnitSnapshot,
+  Hero,
+  TraitDefinition,
+} from '../types';
+import {
+  computeHeroStats,
+  computeMoraleLoss,
+  enemyScaling,
+  getMoraleModifiers,
+  getTraitStatMult,
+  hasTraitSpecial,
+} from './stats';
+
+export type MasterCommand =
+  | { type: 'FOCUS'; targetId: string }
+  | { type: 'DEFEND' }
+  | { type: 'POTION'; targetId: string }
+  | { type: 'RETREAT' };
+
+export type CommandResult =
+  | { ok: true; state: ActiveCombatState }
+  | { ok: false; reason: string };
+
+function nextLogId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `log_${globalThis.crypto.randomUUID()}`;
+  }
+  return `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function pushLog(state: ActiveCombatState, text: string, type: CombatLogEntry['type']) {
+  state.logs.push({
+    id: nextLogId(),
+    turn: state.allyActionCount,
+    text,
+    type,
+  });
+  if (state.logs.length > 30) state.logs = state.logs.slice(-30);
+}
+
+function cloneCombat(state: ActiveCombatState): ActiveCombatState {
+  return {
+    ...state,
+    units: state.units.map((u) => ({ ...u, traits: [...u.traits] })),
+    logs: [...state.logs],
+  };
+}
+
+export function initCombatState(
+  floor: number,
+  party: Hero[],
+  isFirstClear: boolean,
+): ActiveCombatState {
+  const floorDef = FLOOR_BY_NUMBER[floor];
+  const units: CombatUnitSnapshot[] = [];
+
+  party.forEach((hero, idx) => {
+    const arch = ARCHETYPE_BY_ID[hero.archetypeId];
+    const stats = computeHeroStats(hero, arch);
+    units.push({
+      id: hero.id,
+      side: 'ALLY',
+      slotIndex: idx,
+      name: hero.name,
+      archetypeId: hero.archetypeId,
+      role: hero.role,
+      maxHp: stats.maxHp,
+      currentHp: Math.min(stats.maxHp, hero.currentHp),
+      atk: stats.atk,
+      def: stats.def,
+      spd: stats.spd,
+      gauge: 0,
+      alive: hero.status === 'ALIVE' && hero.currentHp > 0,
+      morale: hero.morale,
+      traits: [...hero.traits],
+      ownActions: 0,
+      stunActionsLeft: 0,
+      poisonActionsLeft: 0,
+      slowActionsLeft: 0,
+      tabahUsed: false,
+    });
+  });
+
+  let enemySlot = 0;
+  for (const spec of floorDef.enemies) {
+    const stats = enemyScaling(floor, spec.enemyClass);
+    for (let i = 0; i < spec.count; i++) {
+      units.push({
+        id: `enemy_${floor}_${enemySlot}`,
+        side: 'ENEMY',
+        slotIndex: enemySlot,
+        name: spec.count > 1 ? `${spec.name} #${i + 1}` : spec.name,
+        archetypeId: spec.name.toLowerCase().replace(/\s+/g, '_'),
+        role: spec.enemyClass,
+        maxHp: stats.maxHp,
+        currentHp: stats.maxHp,
+        atk: stats.atk,
+        def: stats.def,
+        spd: stats.spd,
+        gauge: 0,
+        alive: true,
+        morale: 75,
+        traits: [],
+        ownActions: 0,
+        stunActionsLeft: 0,
+        poisonActionsLeft: 0,
+        slowActionsLeft: 0,
+        tabahUsed: false,
+        enemyMechanic: spec.mechanic,
+      });
+      enemySlot += 1;
+    }
+  }
+
+  return {
+    floor,
+    isFirstClear,
+    allyActionCount: 0,
+    cp: 3,
+    commandCooldownActionsLeft: 0,
+    focusTargetEnemyId: null,
+    focusActionsLeft: 0,
+    defendActionsLeft: 0,
+    units,
+    logs: [{ id: nextLogId(), turn: 0, text: `Memasuki Lantai ${floor}: ${floorDef.area}`, type: 'SYSTEM' }],
+    status: 'ONGOING',
+  };
+}
+
+export function getEnemyAggroWeight(unit: CombatUnitSnapshot): number {
+  if (unit.archetypeId === 'militia_guard') return 66;
+  if (unit.role === 'TANK') return 60;
+  if (unit.role === 'WARRIOR') return 25;
+  return 10;
+}
+
+export function advanceToNextActor(state: ActiveCombatState): CombatUnitSnapshot | null {
+  const living = state.units.filter((u) => u.alive);
+  if (living.length === 0) return null;
+
+  let guard = 0;
+  while (!living.some((u) => u.gauge >= 100) && guard < 1000) {
+    for (const u of living) {
+      const effSpd = u.slowActionsLeft > 0 ? Math.max(1, u.spd * 0.8) : u.spd;
+      u.gauge += effSpd;
+    }
+    guard += 1;
+  }
+
+  const ready = living.filter((u) => u.gauge >= 100);
+  if (ready.length === 0) return null;
+
+  ready.sort((a, b) => {
+    if (b.gauge !== a.gauge) return b.gauge - a.gauge;
+    if (b.spd !== a.spd) return b.spd - a.spd;
+    if (a.side !== b.side) return a.side === 'ALLY' ? -1 : 1;
+    return a.slotIndex - b.slotIndex;
+  });
+
+  return ready[0];
+}
+
+function applyDamage(
+  state: ActiveCombatState,
+  attacker: CombatUnitSnapshot,
+  defender: CombatUnitSnapshot,
+  skillMult: number,
+  rng: () => number,
+  proceduralTraits?: Record<string, TraitDefinition>,
+  ignoreDefendBuff = false,
+): number {
+  const atkMorale = attacker.side === 'ALLY' ? getMoraleModifiers(attacker.morale) : { atkMult: 1, defMult: 1, critBonus: 0, skipChance: 0 };
+  const defMorale = defender.side === 'ALLY' ? getMoraleModifiers(defender.morale) : { atkMult: 1, defMult: 1, critBonus: 0, skipChance: 0 };
+
+  const atkTriggers: ('PASSIVE' | 'ON_LOW_HP')[] =
+    attacker.currentHp / attacker.maxHp < 0.4 ? ['PASSIVE', 'ON_LOW_HP'] : ['PASSIVE'];
+  const traitAtkMod =
+    attacker.side === 'ALLY'
+      ? getTraitStatMult(attacker.traits, 'ATK', atkTriggers, proceduralTraits)
+      : 1;
+  const traitDefMod =
+    defender.side === 'ALLY'
+      ? getTraitStatMult(defender.traits, 'DEF', ['PASSIVE'], proceduralTraits)
+      : 1;
+
+  let passiveAtkMult = 1;
+  let bonusCrit = atkMorale.critBonus;
+  let defIgnore = 0;
+
+  if (attacker.archetypeId === 'rusty_berserker' && attacker.currentHp / attacker.maxHp < 0.5) {
+    passiveAtkMult *= 1.15;
+  }
+  if (attacker.archetypeId === 'mercenary_blade') bonusCrit += 0.1;
+  if (attacker.archetypeId === 'novice_pyromancer') defIgnore = 0.15;
+  if (attacker.archetypeId === 'shadow_archer' && defender.currentHp / defender.maxHp < 0.4) {
+    passiveAtkMult *= 1.2;
+  }
+  if (attacker.enemyMechanic === 'WARDEN_PHASE2_AOE' && attacker.currentHp / attacker.maxHp < 0.5) {
+    passiveAtkMult *= 1.25;
+  }
+
+  const effectiveAtk = attacker.atk * atkMorale.atkMult * traitAtkMod * passiveAtkMult * skillMult;
+  const defendMult =
+    defender.side === 'ALLY' && state.defendActionsLeft > 0 && !ignoreDefendBuff ? 1.4 : 1.0;
+  const effectiveDef = defender.def * defMorale.defMult * traitDefMod * defendMult * (1 - defIgnore);
+
+  const rawDamage = Math.max(1, Math.floor(effectiveAtk - effectiveDef * 0.65));
+  const variance = 0.92 + rng() * 0.16;
+  const isCrit = rng() < 0.08 + bonusCrit;
+  let finalDamage = Math.max(1, Math.round(rawDamage * variance * (isCrit ? 1.5 : 1.0)));
+
+  if (defender.archetypeId === 'iron_vanguard') {
+    finalDamage = Math.max(1, Math.round(finalDamage * 0.8));
+  }
+
+  defender.currentHp -= finalDamage;
+  pushLog(
+    state,
+    `${attacker.name} menyerang ${defender.name} sebesar ${finalDamage} DMG${isCrit ? ' (CRIT!)' : ''}.`,
+    'ATTACK',
+  );
+
+  if (attacker.archetypeId === 'crimson_knight' && attacker.alive) {
+    const drain = Math.max(1, Math.round(finalDamage * 0.15));
+    attacker.currentHp = Math.min(attacker.maxHp, attacker.currentHp + drain);
+  }
+
+  if (attacker.archetypeId === 'frost_weaver' && defender.currentHp > 0 && rng() < 0.25) {
+    defender.slowActionsLeft = 2;
+  }
+
+  handleFatalCheck(state, defender, attacker.name, rng, proceduralTraits);
+  return finalDamage;
+}
+
+function handleFatalCheck(
+  state: ActiveCombatState,
+  unit: CombatUnitSnapshot,
+  killerName: string,
+  rng: () => number,
+  proceduralTraits?: Record<string, TraitDefinition>,
+) {
+  if (unit.currentHp > 0) return;
+
+  if (
+    unit.side === 'ALLY' &&
+    !unit.tabahUsed &&
+    hasTraitSpecial(unit.traits, 'SURVIVE_1HP_25PCT', ['ON_FATAL_HIT'], proceduralTraits) &&
+    rng() < 0.25
+  ) {
+    unit.currentHp = 1;
+    unit.tabahUsed = true;
+    pushLog(state, `${unit.name} bertahan hidup dengan 1 HP berkat tekad Tabah!`, 'SYSTEM');
+    return;
+  }
+
+  unit.currentHp = 0;
+  unit.alive = false;
+  pushLog(state, `${unit.name} gugur oleh ${killerName}!`, 'DEATH');
+
+  if (unit.side === 'ENEMY') {
+    state.cp = Math.min(3, state.cp + 1);
+    if (state.focusTargetEnemyId === unit.id) {
+      state.focusTargetEnemyId = null;
+      state.focusActionsLeft = 0;
+    }
+  } else {
+    for (const ally of state.units) {
+      if (ally.side === 'ALLY' && ally.alive) {
+        const loss = computeMoraleLoss(25, ally.traits, 'ON_ALLY_DIED', proceduralTraits);
+        ally.morale = Math.max(0, ally.morale - loss);
+      }
+    }
+  }
+}
+
+function pickWeightedAlly(allies: CombatUnitSnapshot[], rng: () => number): CombatUnitSnapshot {
+  const total = allies.reduce((sum, a) => sum + getEnemyAggroWeight(a), 0);
+  let roll = rng() * total;
+  for (const a of allies) {
+    roll -= getEnemyAggroWeight(a);
+    if (roll <= 0) return a;
+  }
+  return allies[allies.length - 1];
+}
+
+function updateCombatStatus(state: ActiveCombatState) {
+  const alliesAlive = state.units.some((u) => u.side === 'ALLY' && u.alive);
+  const enemiesAlive = state.units.some((u) => u.side === 'ENEMY' && u.alive);
+  if (!enemiesAlive) state.status = 'VICTORY';
+  else if (!alliesAlive) state.status = 'DEFEAT';
+}
+
+export function stepCombat(
+  inputState: ActiveCombatState,
+  rng: () => number = Math.random,
+  proceduralTraits?: Record<string, TraitDefinition>,
+): ActiveCombatState {
+  if (inputState.status && inputState.status !== 'ONGOING') return inputState;
+  const state = cloneCombat(inputState);
+
+  const actor = advanceToNextActor(state);
+  if (!actor) {
+    updateCombatStatus(state);
+    return state;
+  }
+
+  actor.gauge -= 100;
+
+  // Poison tick at start of target action (-5% Max HP)
+  if (actor.poisonActionsLeft > 0) {
+    actor.poisonActionsLeft -= 1;
+    const poisonDmg = Math.max(1, Math.round(actor.maxHp * 0.05));
+    actor.currentHp -= poisonDmg;
+    pushLog(state, `${actor.name} terkena racun (-${poisonDmg} HP).`, 'ATTACK');
+    handleFatalCheck(state, actor, 'Racun', rng, proceduralTraits);
+    if (!actor.alive) {
+      updateCombatStatus(state);
+      return state;
+    }
+  }
+
+  // Skipped action: Stun or Panik (does NOT increment allyActionCount)
+  if (actor.stunActionsLeft > 0) {
+    actor.stunActionsLeft -= 1;
+    pushLog(state, `${actor.name} terkena Stun dan melewatkan giliran.`, 'SYSTEM');
+    updateCombatStatus(state);
+    return state;
+  }
+
+  if (actor.side === 'ALLY') {
+    const moraleMod = getMoraleModifiers(actor.morale);
+    if (moraleMod.skipChance > 0 && rng() < moraleMod.skipChance) {
+      pushLog(state, `${actor.name} Panik dan gagal bertindak!`, 'SYSTEM');
+      updateCombatStatus(state);
+      return state;
+    }
+  }
+
+  if (actor.slowActionsLeft > 0) actor.slowActionsLeft -= 1;
+  actor.ownActions += 1;
+
+  const livingAllies = state.units.filter((u) => u.side === 'ALLY' && u.alive);
+  const livingEnemies = state.units.filter((u) => u.side === 'ENEMY' && u.alive);
+
+  if (actor.side === 'ALLY') {
+    state.allyActionCount += 1;
+    if (state.commandCooldownActionsLeft > 0) state.commandCooldownActionsLeft -= 1;
+    if (state.defendActionsLeft > 0) state.defendActionsLeft -= 1;
+    if (state.focusActionsLeft > 0) {
+      state.focusActionsLeft -= 1;
+      if (state.focusActionsLeft === 0) state.focusTargetEnemyId = null;
+    }
+    if (state.allyActionCount % 8 === 0) {
+      state.cp = Math.min(3, state.cp + 1);
+    }
+
+    const canDisobey =
+      actor.morale < 40 &&
+      hasTraitSpecial(actor.traits, 'DISOBEY_15PCT_LOW_MORALE', ['PASSIVE'], proceduralTraits) &&
+      !hasTraitSpecial(actor.traits, 'NEVER_DISOBEY', ['PASSIVE'], proceduralTraits);
+    const disobeys = canDisobey && rng() < 0.15;
+
+    if (actor.archetypeId === 'aegis_paladin' && actor.ownActions % 3 === 0) {
+      const heal = Math.round(actor.maxHp * 0.12);
+      actor.currentHp = Math.min(actor.maxHp, actor.currentHp + heal);
+      pushLog(state, `${actor.name} memulihkan diri +${heal} HP.`, 'HEAL');
+    }
+
+    const focusEnemy =
+      !disobeys && state.focusTargetEnemyId
+        ? livingEnemies.find((e) => e.id === state.focusTargetEnemyId) ?? null
+        : null;
+
+    if (actor.role === 'HEALER') {
+      // Healer exception: ALWAYS heals living allies < 75% HP even during Fokus Serang
+      const injured = livingAllies
+        .filter((a) => a.currentHp / a.maxHp < 0.75)
+        .sort((a, b) => a.currentHp / a.maxHp - b.currentHp / b.maxHp);
+
+      if (injured.length > 0) {
+        const mult =
+          actor.archetypeId === 'cleric_of_dawn'
+            ? 1.8
+            : actor.archetypeId === 'saintess_of_ash'
+              ? 1.5
+              : 1.6;
+        const targets = actor.archetypeId === 'saintess_of_ash' ? injured.slice(0, 2) : [injured[0]];
+        const healAmt = Math.max(1, Math.round(actor.atk * mult));
+        for (const t of targets) {
+          t.currentHp = Math.min(t.maxHp, t.currentHp + healAmt);
+          if (actor.archetypeId === 'cleric_of_dawn') {
+            t.morale = Math.min(100, t.morale + 3);
+          }
+          pushLog(state, `${actor.name} menyembuhkan ${t.name} +${healAmt} HP.`, 'HEAL');
+        }
+      } else if (livingEnemies.length > 0) {
+        const target =
+          focusEnemy ?? [...livingEnemies].sort((a, b) => a.currentHp - b.currentHp)[0];
+        applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
+      }
+    } else if (livingEnemies.length > 0) {
+      if (actor.archetypeId === 'arcane_sovereign') {
+        const targets: CombatUnitSnapshot[] = [];
+        const pool = [...livingEnemies];
+        if (focusEnemy) {
+          targets.push(focusEnemy);
+          pool.splice(pool.indexOf(focusEnemy), 1);
+        }
+        while (targets.length < 2 && pool.length > 0) {
+          const idx = Math.floor(rng() * pool.length);
+          targets.push(pool.splice(idx, 1)[0]);
+        }
+        for (const t of targets) {
+          applyDamage(state, actor, t, 0.75, rng, proceduralTraits);
+        }
+      } else {
+        let target: CombatUnitSnapshot;
+        if (focusEnemy) {
+          target = focusEnemy;
+        } else if (actor.role === 'TANK') {
+          target = [...livingEnemies].sort((a, b) => a.slotIndex - b.slotIndex)[0];
+        } else if (actor.role === 'WARRIOR') {
+          target = [...livingEnemies].sort(
+            (a, b) => b.currentHp / b.maxHp - a.currentHp / a.maxHp,
+          )[0];
+        } else {
+          target = [...livingEnemies].sort((a, b) => a.currentHp - b.currentHp)[0];
+        }
+        applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
+      }
+    }
+  } else if (livingAllies.length > 0) {
+    // Enemy turn
+    if (actor.enemyMechanic === 'ENEMY_HEAL') {
+      const injuredEnemy = livingEnemies
+        .filter((e) => e.currentHp / e.maxHp < 0.75)
+        .sort((a, b) => a.currentHp / a.maxHp - b.currentHp / b.maxHp)[0];
+      if (injuredEnemy) {
+        const heal = Math.max(1, Math.round(actor.atk * 1.5));
+        injuredEnemy.currentHp = Math.min(injuredEnemy.maxHp, injuredEnemy.currentHp + heal);
+        pushLog(state, `${actor.name} menyembuhkan ${injuredEnemy.name} +${heal} HP.`, 'HEAL');
+        updateCombatStatus(state);
+        return state;
+      }
+    }
+
+    if (actor.enemyMechanic === 'WARDEN_PHASE2_AOE' && actor.currentHp / actor.maxHp < 0.5 && actor.ownActions % 3 === 0) {
+      pushLog(state, `${actor.name} melepaskan Dark Pulse ke seluruh party!`, 'SYSTEM');
+      for (const ally of livingAllies) {
+        applyDamage(state, actor, ally, 0.85, rng, proceduralTraits);
+      }
+    } else if (actor.enemyMechanic === 'AOE_2_70PCT') {
+      const pool = [...livingAllies];
+      for (let i = 0; i < 2 && pool.length > 0; i++) {
+        const target = pickWeightedAlly(pool, rng);
+        pool.splice(pool.indexOf(target), 1);
+        applyDamage(state, actor, target, 0.7, rng, proceduralTraits);
+      }
+    } else {
+      const target = pickWeightedAlly(livingAllies, rng);
+      const isCrushingSlam =
+        actor.enemyMechanic === 'CRUSHING_SLAM' && actor.ownActions % 3 === 0;
+      applyDamage(state, actor, target, isCrushingSlam ? 1.6 : 1.0, rng, proceduralTraits);
+      if (isCrushingSlam && target.alive) {
+        target.stunActionsLeft = 1;
+        pushLog(state, `${target.name} terkena Stun akibat Crushing Slam!`, 'SYSTEM');
+      }
+      if (actor.enemyMechanic === 'POISON' && target.alive) {
+        target.poisonActionsLeft = 2;
+      }
+    }
+  }
+
+  updateCombatStatus(state);
+  return state;
+}
+
+export function issueMasterCommand(
+  inputState: ActiveCombatState,
+  cmd: MasterCommand,
+  rng: () => number = Math.random,
+  proceduralTraits?: Record<string, TraitDefinition>,
+): CommandResult {
+  if (inputState.status && inputState.status !== 'ONGOING') {
+    return { ok: false, reason: 'Pertarungan sudah berakhir.' };
+  }
+
+  const state = cloneCombat(inputState);
+
+  // Perintah Mundur: 0 CP, immune to commandCooldownActionsLeft
+  if (cmd.type === 'RETREAT') {
+    const livingAllies = state.units.filter((u) => u.side === 'ALLY' && u.alive);
+    if (livingAllies.length > 0 && rng() < 0.25) {
+      const victim = livingAllies[Math.floor(rng() * livingAllies.length)];
+      const ambushDmg = Math.round(victim.maxHp * 0.45);
+      victim.currentHp -= ambushDmg;
+      pushLog(state, `Ambush saat mundur! ${victim.name} menerima ${ambushDmg} DMG!`, 'ATTACK');
+      handleFatalCheck(state, victim, 'Ambush Mundur', rng, proceduralTraits);
+    }
+
+    for (const ally of state.units) {
+      if (ally.side === 'ALLY' && ally.alive) {
+        const loss = computeMoraleLoss(15, ally.traits, 'PASSIVE', proceduralTraits);
+        ally.morale = Math.max(0, ally.morale - loss);
+      }
+    }
+
+    state.status = 'RETREATED';
+    pushLog(state, 'Master memerintahkan Mundur dari lantai ini.', 'COMMAND');
+    return { ok: true, state };
+  }
+
+  if (state.commandCooldownActionsLeft > 0) {
+    return { ok: false, reason: `Perintah sedang cooldown (${state.commandCooldownActionsLeft} aksi).` };
+  }
+
+  if (cmd.type === 'FOCUS') {
+    if (state.cp < 1) return { ok: false, reason: 'CP tidak cukup (butuh 1 CP).' };
+    const target = state.units.find((u) => u.id === cmd.targetId && u.side === 'ENEMY' && u.alive);
+    if (!target) return { ok: false, reason: 'Target musuh tidak valid.' };
+    state.cp -= 1;
+    state.focusTargetEnemyId = target.id;
+    state.focusActionsLeft = 8;
+    state.commandCooldownActionsLeft = 4;
+    pushLog(state, `Master: Fokus Serang ke ${target.name}!`, 'COMMAND');
+    return { ok: true, state };
+  }
+
+  if (cmd.type === 'DEFEND') {
+    if (state.cp < 1) return { ok: false, reason: 'CP tidak cukup (butuh 1 CP).' };
+    state.cp -= 1;
+    state.defendActionsLeft = 8;
+    state.commandCooldownActionsLeft = 4;
+    pushLog(state, 'Master: Formasi Bertahan (+40% DEF)!', 'COMMAND');
+    return { ok: true, state };
+  }
+
+  if (cmd.type === 'POTION') {
+    if (state.cp < 2) return { ok: false, reason: 'CP tidak cukup (butuh 2 CP).' };
+    const target = state.units.find((u) => u.id === cmd.targetId && u.side === 'ALLY' && u.alive);
+    if (!target) return { ok: false, reason: 'Target hero mati atau tidak valid.' };
+    state.cp -= 2;
+    const heal = Math.round(target.maxHp * 0.35);
+    target.currentHp = Math.min(target.maxHp, target.currentHp + heal);
+    state.commandCooldownActionsLeft = 4;
+    pushLog(state, `Master melempar Potion ke ${target.name} (+${heal} HP)!`, 'COMMAND');
+    return { ok: true, state };
+  }
+
+  return { ok: false, reason: 'Perintah tidak dikenal.' };
+}

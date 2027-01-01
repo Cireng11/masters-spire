@@ -1,0 +1,531 @@
+import { useMemo, useState } from 'react';
+import {
+  BedDouble,
+  Download,
+  Dumbbell,
+  Flame,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Swords,
+  Upload,
+} from 'lucide-react';
+import { HeroCard, rarityColor, rarityStars } from '../components/HeroCard';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import { FLOORS } from '../data/floors';
+import { MAX_LEVEL, canUseDorm, floorExpPerHero, getDormCost } from '../engine/stats';
+import { useGameStore } from '../store/useGameStore';
+import type { Hero } from '../types';
+import { soundManager } from '../utils/soundManager';
+
+interface LobbyProps {
+  onNavigate: (tab: 'lobby' | 'roster' | 'fallen') => void;
+}
+
+export function Lobby({ onNavigate }: LobbyProps) {
+  const resources = useGameStore((s) => s.resources);
+  const highestFloorCleared = useGameStore((s) => s.highestFloorCleared);
+  const dormFreeVoucher = useGameStore((s) => s.dormFreeVoucher);
+  const activeRoster = useGameStore((s) => s.activeRoster);
+  const partyIds = useGameStore((s) => s.partyIds);
+  const summon = useGameStore((s) => s.summon);
+  const emergencyRecruit = useGameStore((s) => s.emergencyRecruit);
+  const trainHero = useGameStore((s) => s.trainHero);
+  const restAtDorm = useGameStore((s) => s.restAtDorm);
+  const startFloor = useGameStore((s) => s.startFloor);
+  const exportSave = useGameStore((s) => s.exportSave);
+  const importSave = useGameStore((s) => s.importSave);
+  const resetGame = useGameStore((s) => s.resetGame);
+
+  const [selectedFloor, setSelectedFloor] = useState(() => Math.min(10, highestFloorCleared + 1));
+  const [trainHeroId, setTrainHeroId] = useState('');
+  const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+  const [lastPulled, setLastPulled] = useState<Hero[]>([]);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveText, setSaveText] = useState('');
+  const [resetOpen, setResetOpen] = useState(false);
+
+  const aliveRoster = useMemo(
+    () => activeRoster.filter((h) => h.status === 'ALIVE'),
+    [activeRoster],
+  );
+  const partyHeroes = useMemo(
+    () =>
+      partyIds
+        .map((id) => aliveRoster.find((h) => h.id === id))
+        .filter((h): h is Hero => Boolean(h)),
+    [partyIds, aliveRoster],
+  );
+
+  const trainableHeroes = aliveRoster.filter((h) => h.level < MAX_LEVEL[h.rarity]);
+  const activeTrainId = trainableHeroes.some((h) => h.id === trainHeroId)
+    ? trainHeroId
+    : (trainableHeroes[0]?.id ?? '');
+  const selectedTrainHero = trainableHeroes.find((h) => h.id === activeTrainId);
+  const trainCost = selectedTrainHero ? 50 * selectedTrainHero.level : 0;
+
+  const freeSlots = 20 - activeRoster.length;
+  const showEmergency = activeRoster.length === 0 && resources.gems < 100;
+  const dormUsable = canUseDorm(activeRoster);
+  const dormCost = getDormCost(activeRoster, dormFreeVoucher);
+
+  const floorDef = FLOORS.find((f) => f.floor === selectedFloor) ?? FLOORS[0];
+  const isFirstClear = floorDef.floor > highestFloorCleared;
+  const floorUnlocked = floorDef.floor <= highestFloorCleared + 1;
+  const previewGold = isFirstClear
+    ? floorDef.firstClearGold
+    : Math.floor(floorDef.firstClearGold * 0.3);
+  const previewGems = isFirstClear ? floorDef.firstClearGems : 0;
+  const previewExp = floorExpPerHero(floorDef.floor, isFirstClear);
+
+  const flash = (text: string, tone: 'ok' | 'err' = 'ok') => setNotice({ text, tone });
+
+  const handleSummon = (count: 1 | 5) => {
+    const res = summon(count);
+    if (!res.ok) {
+      flash(res.reason, 'err');
+      return;
+    }
+    soundManager.play('command');
+    setLastPulled(res.pulled);
+    flash(`Berhasil merekrut ${res.pulled.length} hero baru!`);
+  };
+
+  const handleEmergency = () => {
+    const res = emergencyRecruit();
+    if (!res.ok) {
+      flash(res.reason, 'err');
+      return;
+    }
+    soundManager.play('command');
+    setLastPulled(res.pulled);
+    flash('Emergency Recruit aktif (+5 Hari): 3 Hero 1★ bergabung ke Party!');
+  };
+
+  const handleTrain = () => {
+    if (!selectedTrainHero) return;
+    const res = trainHero(selectedTrainHero.id);
+    if (!res.ok) {
+      flash(res.reason, 'err');
+      return;
+    }
+    soundManager.play('heal');
+    flash(
+      `${selectedTrainHero.name} berlatih (+${res.expGained} EXP, -${res.goldCost} Gold, +1 Hari).`,
+    );
+  };
+
+  const handleDorm = () => {
+    const res = restAtDorm();
+    if (!res.ok) {
+      flash(res.reason, 'err');
+      return;
+    }
+    soundManager.play('heal');
+    flash(
+      res.usedVoucher
+        ? 'Dorm Voucher digunakan! Semua hero pulih 100% HP & +20 Morale.'
+        : `Semua hero pulih 100% HP & +20 Morale (-${res.goldCost} Gold).`,
+    );
+  };
+
+  const handleStartFloor = () => {
+    const res = startFloor(floorDef.floor);
+    if (!res.ok) {
+      flash(res.reason, 'err');
+      return;
+    }
+    soundManager.play('command');
+  };
+
+  const handleExport = () => {
+    const encoded = exportSave();
+    setSaveText(encoded);
+    navigator.clipboard?.writeText(encoded).catch(() => {});
+    flash('Save string diekspor (disalin jika clipboard diizinkan).');
+  };
+
+  const handleImport = () => {
+    const res = importSave(saveText);
+    if (!res.ok) {
+      flash(res.error, 'err');
+      return;
+    }
+    soundManager.play('victory');
+    setSaveOpen(false);
+    flash('Save berhasil dimuat!');
+  };
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-4 p-3 sm:p-5">
+      {notice && (
+        <div
+          className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs sm:text-sm ${
+            notice.tone === 'ok'
+              ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#22C55E]'
+              : 'border-[#A61C3C] bg-[#A61C3C]/15 text-rose-300'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="ml-3 text-slate-400 hover:text-slate-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {showEmergency && (
+        <div className="flex flex-col items-start justify-between gap-3 rounded-lg border border-[#A61C3C] bg-[#A61C3C]/15 p-4 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#A61C3C]" />
+            <div>
+              <div className="font-bold text-rose-200">Darurat: 0 Hero & Gem &lt; 100</div>
+              <p className="text-xs text-slate-300">
+                Aktifkan Emergency Recruit untuk mendapat 3 Hero 1★ gratis (1 Tank, 1 Warrior, 1
+                DPS/Healer) dengan penalti +5 Hari.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleEmergency}
+            className="min-h-[44px] shrink-0 rounded bg-[#A61C3C] px-4 py-2 text-sm font-bold text-white hover:bg-[#be2246]"
+          >
+            Emergency Recruit (+5 Hari)
+          </button>
+        </div>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* Left: Expedition & Party */}
+        <section className="space-y-4 lg:col-span-7">
+          <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-[#C59B27]">
+                <Swords className="h-4 w-4" />
+                Ekspedisi Menara (Lantai 1–10)
+              </h2>
+              <span className="text-xs text-slate-400">
+                Tertinggi: F{highestFloorCleared}/10
+              </span>
+            </div>
+
+            <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
+              {FLOORS.map((f) => {
+                const unlocked = f.floor <= highestFloorCleared + 1;
+                const cleared = f.floor <= highestFloorCleared;
+                const active = f.floor === selectedFloor;
+                return (
+                  <button
+                    key={f.floor}
+                    type="button"
+                    disabled={!unlocked}
+                    onClick={() => setSelectedFloor(f.floor)}
+                    className={`min-h-[40px] rounded border text-xs font-bold transition ${
+                      active
+                        ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                        : cleared
+                          ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
+                          : unlocked
+                            ? 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-slate-400'
+                            : 'cursor-not-allowed border-slate-800 bg-[#0B0F19]/50 text-slate-600'
+                    }`}
+                  >
+                    F{f.floor}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 rounded-lg border border-slate-700/70 bg-[#0B0F19] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold text-slate-100">
+                    Lantai {floorDef.floor}: {floorDef.area}
+                  </span>
+                  <span className="ml-2 text-xs text-slate-400">
+                    Rek. Lv.{floorDef.recLevel[0]}–{floorDef.recLevel[1]}
+                  </span>
+                </div>
+                <span
+                  className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                    isFirstClear
+                      ? 'bg-[#C59B27]/20 text-[#C59B27]'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {isFirstClear ? 'FIRST CLEAR (100%)' : 'RE-RUN (30% G / 0 Gem / 50% EXP)'}
+                </span>
+              </div>
+
+              <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                {floorDef.enemies.map((e) => (
+                  <span
+                    key={e.name}
+                    className={`rounded border px-2 py-0.5 ${
+                      e.enemyClass === 'BOSS'
+                        ? 'border-[#A61C3C] bg-[#A61C3C]/15 text-rose-300 font-semibold'
+                        : 'border-slate-700 bg-[#1B2230] text-slate-300'
+                    }`}
+                  >
+                    {e.count}× {e.name}
+                  </span>
+                ))}
+              </div>
+
+              <p className="mt-2 text-xs text-slate-400">{floorDef.specialDesc}</p>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5 text-xs">
+                <div className="flex flex-wrap gap-3 text-slate-300">
+                  <span className="text-[#C59B27]">+{previewGold} Gold</span>
+                  <span className="text-sky-400">+{previewGems} Gem</span>
+                  <span className="text-[#22C55E]">+{previewExp} EXP/Hero</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!floorUnlocked || partyHeroes.length === 0}
+                  onClick={handleStartFloor}
+                  className="min-h-[44px] rounded bg-[#A61C3C] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#be2246] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Mulai Ekspedisi (+1 Hari)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-bold uppercase tracking-wide text-slate-200">
+                Active Party ({partyHeroes.length}/4)
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('roster')}
+                className="text-xs font-semibold text-[#C59B27] hover:underline"
+              >
+                Atur Party & Synthesis →
+              </button>
+            </div>
+
+            {partyHeroes.length === 0 ? (
+              <div className="rounded border border-dashed border-slate-700 bg-[#0B0F19] p-4 text-center text-xs text-slate-400">
+                Belum ada hero di Active Party. Summon hero di kanan lalu pilih hingga 4 hero di
+                menu Roster.
+              </div>
+            ) : (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {partyHeroes.map((hero) => (
+                  <HeroCard key={hero.id} hero={hero} inParty />
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right: 4 Lobby Facilities */}
+        <section className="space-y-4 lg:col-span-5">
+          {/* 1. Summon Altar */}
+          <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-[#C59B27]">
+                <Sparkles className="h-4 w-4" />
+                Summon Altar
+              </h2>
+              <span className="text-xs text-slate-400">
+                Slot {activeRoster.length}/20 • Pity {resources.pityCounter}/10
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              1★ 70% • 2★ 25% • 3★ 5% (Pity 10x jamin minimal 2★).
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={freeSlots < 1 || resources.gems < 100}
+                onClick={() => handleSummon(1)}
+                className="min-h-[44px] rounded border border-[#C59B27]/60 bg-[#0B0F19] px-3 py-2 text-xs font-bold text-[#C59B27] hover:bg-[#C59B27]/15 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Summon 1× (100 Gem)
+              </button>
+              <button
+                type="button"
+                disabled={freeSlots < 5 || resources.gems < 450}
+                onClick={() => handleSummon(5)}
+                className="min-h-[44px] rounded bg-[#C59B27] px-3 py-2 text-xs font-bold text-[#0B0F19] hover:bg-[#d8ad31] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Summon 5× (450 Gem)
+              </button>
+            </div>
+
+            {lastPulled.length > 0 && (
+              <div className="mt-3 rounded border border-slate-700/70 bg-[#0B0F19] p-2.5">
+                <div className="mb-1.5 text-[11px] font-semibold text-slate-400">
+                  Hasil Summon Terakhir:
+                </div>
+                <div className="space-y-1">
+                  {lastPulled.map((h) => (
+                    <div key={h.id} className="flex items-center justify-between text-xs">
+                      <span>
+                        <span className="font-semibold text-slate-100">{h.name}</span>{' '}
+                        <span className="text-slate-400">
+                          ({ARCHETYPE_BY_ID[h.archetypeId]?.name ?? h.role})
+                        </span>
+                      </span>
+                      <span className={`font-bold ${rarityColor(h.rarity)}`}>
+                        {rarityStars(h.rarity)} [{h.traits.join(', ')}]
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Training Ground */}
+          <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-slate-200">
+                <Dumbbell className="h-4 w-4 text-sky-400" />
+                Training Ground
+              </h2>
+              <span className="text-xs text-slate-400">+40% EXP • +1 Hari</span>
+            </div>
+            {trainableHeroes.length === 0 ? (
+              <p className="text-xs text-slate-400">Tidak ada hero yang bisa dilatih saat ini.</p>
+            ) : (
+              <div className="space-y-2">
+                <select
+                  value={activeTrainId}
+                  onChange={(e) => setTrainHeroId(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-[#0B0F19] px-3 py-2 text-xs text-slate-100"
+                >
+                  {trainableHeroes.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.name} ({h.role} Lv.{h.level}/{MAX_LEVEL[h.rarity]}) — {50 * h.level} Gold
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!selectedTrainHero || resources.gold < trainCost}
+                  onClick={handleTrain}
+                  className="min-h-[44px] w-full rounded border border-sky-500/60 bg-sky-500/15 px-3 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Latih ({trainCost} Gold • +1 Hari)
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 3. Dorm / Rest Quarters */}
+          <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-[#22C55E]">
+                <BedDouble className="h-4 w-4" />
+                Dorm / Rest Quarters
+              </h2>
+              {dormFreeVoucher && (
+                <span className="rounded bg-[#22C55E]/20 px-2 py-0.5 text-[10px] font-bold text-[#22C55E]">
+                  FREE VOUCHER
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-400">
+              Pulihkan 100% HP & +20 Morale seluruh roster aktif (+0 Hari).
+            </p>
+            <button
+              type="button"
+              disabled={!dormUsable || resources.gold < dormCost}
+              onClick={handleDorm}
+              className="mt-3 min-h-[44px] w-full rounded bg-[#22C55E] px-3 py-2 text-xs font-bold text-[#0B0F19] hover:bg-[#34d36e] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {dormUsable
+                ? dormFreeVoucher
+                  ? 'Istirahat Gratis (Gunakan Voucher)'
+                  : `Istirahat Semua Hero (${dormCost} Gold)`
+                : 'Semua Hero Sudah 100% HP & Morale'}
+            </button>
+          </div>
+
+          {/* 4. Synthesis Chamber shortcut + Save Tools */}
+          <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
+            <button
+              type="button"
+              onClick={() => onNavigate('roster')}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded border border-[#A61C3C]/70 bg-[#A61C3C]/15 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-[#A61C3C]/25"
+            >
+              <Flame className="h-4 w-4 text-[#A61C3C]" />
+              Buka Synthesis Chamber & Roster
+            </button>
+
+            <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-700/60 pt-3">
+              <button
+                type="button"
+                onClick={() => setSaveOpen((v) => !v)}
+                className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export / Import Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setResetOpen(true)}
+                className="flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Run
+              </button>
+            </div>
+
+            {saveOpen && (
+              <div className="mt-3 space-y-2 rounded border border-slate-700 bg-[#0B0F19] p-2.5">
+                <textarea
+                  rows={3}
+                  value={saveText}
+                  onChange={(e) => setSaveText(e.target.value)}
+                  placeholder="Tempel Base64 save string di sini untuk Import, atau klik Export..."
+                  className="w-full rounded border border-slate-700 bg-[#1B2230] p-2 font-mono text-[11px] text-slate-200"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExport}
+                    className="flex items-center justify-center gap-1 rounded border border-slate-600 bg-[#1B2230] py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Export
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleImport}
+                    className="flex items-center justify-center gap-1 rounded bg-[#C59B27] py-1.5 text-xs font-bold text-[#0B0F19] hover:bg-[#d8ad31]"
+                  >
+                    <Upload className="h-3.5 w-3.5" /> Import
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <ConfirmModal
+        open={resetOpen}
+        title="Reset Seluruh Progres?"
+        description="Semua hero, resource, dan riwayat Hall of the Fallen akan dihapus dan dimulai ulang dari Hari 1."
+        consequences={['Aksi ini tidak dapat dibatalkan kecuali Anda memiliki backup Save String.']}
+        confirmLabel="Reset Run"
+        onCancel={() => setResetOpen(false)}
+        onConfirm={() => {
+          resetGame();
+          setResetOpen(false);
+          setLastPulled([]);
+          flash('Game direset ke Hari 1.');
+        }}
+      />
+    </div>
+  );
+}
