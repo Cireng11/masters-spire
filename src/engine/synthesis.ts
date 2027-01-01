@@ -1,6 +1,6 @@
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { applyVeteranTitle } from '../data/names';
-import type { GameState, Hero, Rarity } from '../types';
+import { getAllPartyHeroIds, type GameState, type Hero, type Rarity } from '../types';
 import {
   MAX_LEVEL,
   applyExpToHero,
@@ -42,9 +42,10 @@ export function synthesizeHeroes(
     return { ok: false, reason: 'Hero utama tidak ditemukan.' };
   }
 
+  const allPartyIds = getAllPartyHeroIds(state.parties);
   const fodders: Hero[] = [];
   for (const id of uniqueFodderIds) {
-    if (state.partyIds.includes(id)) {
+    if (allPartyIds.has(id)) {
       return { ok: false, reason: 'Hero di party aktif tidak boleh dijadikan tumbal.' };
     }
     const fodder = state.activeRoster.find((h) => h.id === id && h.status === 'ALIVE');

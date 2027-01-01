@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Crown, Skull } from 'lucide-react';
-import { getEnemyPortraitSrc } from '../utils/enemyPortrait';
+import { Crown, Gem, Hammer, Skull } from 'lucide-react';
+import { getEnemyPortraitSlug, getEnemyPortraitSrc } from '../utils/enemyPortrait';
 
 export type EnemyPortraitSize = 'xs' | 'sm' | 'md' | 'lg';
 
@@ -33,6 +33,7 @@ export function EnemyPortrait({
   size = 'md',
   className = '',
 }: EnemyPortraitProps) {
+  const slug = getEnemyPortraitSlug(name);
   const src = getEnemyPortraitSrc(name);
   const [imgError, setImgError] = useState(false);
 
@@ -40,11 +41,27 @@ export function EnemyPortrait({
     setImgError(false);
   }, [src]);
 
+  const isRiftSovereign = slug === 'rift_sovereign';
+  const isGildedMimic = slug === 'gilded_mimic';
+  const isForgemaster = slug === 'wandering_forgemaster';
+  const isAnomaly = isRiftSovereign || isGildedMimic || isForgemaster;
+
   const boxClass = isBoss ? BOSS_SIZE_CLASSES[size] : SIZE_CLASSES[size];
-  const borderClass = isBoss
-    ? 'border-[#C59B27] ring-1 ring-[#A61C3C]/80 shadow-[0_0_10px_rgba(166,28,60,0.45)]'
-    : 'border-rose-500/45';
+  const borderClass =
+    isBoss || isAnomaly
+      ? 'border-[#C59B27] ring-1 ring-[#A61C3C]/80 shadow-[0_0_12px_rgba(245,158,11,0.45)]'
+      : 'border-rose-500/45';
   const deadClass = isDead ? 'grayscale opacity-50' : '';
+
+  const fallbackBgClass = isRiftSovereign
+    ? 'bg-gradient-to-br from-[#A61C3C]/80 via-[#24111D] to-amber-400/45 text-amber-300'
+    : isGildedMimic
+      ? 'bg-gradient-to-br from-amber-500/60 via-[#241A0E] to-yellow-300/35 text-amber-200'
+      : isForgemaster
+        ? 'bg-gradient-to-br from-amber-600/60 via-[#1E1712] to-orange-400/40 text-amber-200'
+        : isBoss
+          ? 'bg-gradient-to-br from-[#A61C3C]/70 via-[#24111D] to-[#C59B27]/35 text-[#F5D061]'
+          : 'bg-rose-950/65 text-rose-300';
 
   return (
     <div
@@ -61,13 +78,13 @@ export function EnemyPortrait({
       ) : (
         <div
           aria-label={isBoss ? `${name} (Boss)` : name}
-          className={`flex h-full w-full items-center justify-center ${
-            isBoss
-              ? 'bg-gradient-to-br from-[#A61C3C]/70 via-[#24111D] to-[#C59B27]/35 text-[#F5D061]'
-              : 'bg-rose-950/65 text-rose-300'
-          }`}
+          className={`flex h-full w-full items-center justify-center ${fallbackBgClass}`}
         >
-          {isBoss ? (
+          {isGildedMimic ? (
+            <Gem className="h-[48%] w-[48%]" />
+          ) : isForgemaster ? (
+            <Hammer className="h-[48%] w-[48%]" />
+          ) : isBoss || isRiftSovereign ? (
             <Crown className="h-[48%] w-[48%]" />
           ) : (
             <Skull className="h-[46%] w-[46%]" />

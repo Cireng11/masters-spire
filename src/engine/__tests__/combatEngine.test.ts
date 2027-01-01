@@ -5,6 +5,7 @@ import {
   stepCombat,
   issueMasterCommand,
   getEnemyAggroWeight,
+  getGuardDefBonusPct,
 } from '../combatEngine';
 
 function makeUnit(overrides: Partial<CombatUnitSnapshot>): CombatUnitSnapshot {
@@ -43,6 +44,7 @@ function makeCombat(units: CombatUnitSnapshot[], overrides: Partial<ActiveCombat
     focusTargetEnemyId: null,
     focusActionsLeft: 0,
     defendActionsLeft: 0,
+    guardFatigueStacks: 0,
     units,
     logs: [],
     status: 'ONGOING',
@@ -282,5 +284,70 @@ describe('combatEngine', () => {
     expect(p2DefState.units.find((u) => u.id === 'a0')!.currentHp).toBe(820); // -18%
     expect(p2DefState.units.find((u) => u.id === 'a1')!.currentHp).toBe(410); // -18%
     expect(p2DefState.units.find((u) => u.id === 'w0')!.exposedActionsLeft).toBe(3);
+  });
+
+  it('applies Guard Fatigue (+40% -> +30% -> +20% -> +10% floor) outside CHARGING, and skips fatigue when countering CHARGING boss', () => {
+    expect(getGuardDefBonusPct(0)).toBe(40);
+    expect(getGuardDefBonusPct(1)).toBe(30);
+    expect(getGuardDefBonusPct(2)).toBe(20);
+    expect(getGuardDefBonusPct(3)).toBe(10);
+    expect(getGuardDefBonusPct(6)).toBe(10);
+
+    const ally = makeUnit({ id: 'a0', side: 'ALLY', maxHp: 1000, currentHp: 1000, def: 100, gauge: 0 });
+    const enemy = makeUnit({ id: 'e0', side: 'ENEMY', role: 'MELEE', atk: 100, gauge: 100 });
+
+    // 1st DEFEND outside CHARGING: +40% DEF, stacks 0 -> 1
+    let state = makeCombat([ally, enemy], { cp: 3, guardFatigueStacks: 0 });
+    let cmd = issueMasterCommand(state, { type: 'DEFEND' });
+    expect(cmd.ok).toBe(true);
+    if (!cmd.ok) return;
+    state = cmd.state;
+    expect(state.activeDefendBonusPct).toBe(40);
+    expect(state.guardFatigueStacks).toBe(1);
+    // Damage taken with +40% DEF: 100 - (100 * 1.4) * 0.5 = 30
+    const afterHit1 = stepCombat(state, () => 0.5);
+    expect(1000 - afterHit1.units.find((u) => u.id === 'a0')!.currentHp).toBe(30);
+
+    // 2nd DEFEND outside CHARGING: +30% DEF, stacks 1 -> 2
+    state = makeCombat([ally, enemy], { cp: 3, guardFatigueStacks: 1 });
+    cmd = issueMasterCommand(state, { type: 'DEFEND' });
+    expect(cmd.ok).toBe(true);
+    if (!cmd.ok) return;
+    expect(cmd.state.activeDefendBonusPct).toBe(30);
+    expect(cmd.state.guardFatigueStacks).toBe(2);
+    // Damage taken with +30% DEF: 100 - (100 * 1.3) * 0.5 = 35
+    const afterHit2 = stepCombat(cmd.state, () => 0.5);
+    expect(1000 - afterHit2.units.find((u) => u.id === 'a0')!.currentHp).toBe(35);
+
+    // 4th+ DEFEND outside CHARGING: capped at +10% DEF
+    state = makeCombat([ally, enemy], { cp: 3, guardFatigueStacks: 3 });
+    cmd = issueMasterCommand(state, { type: 'DEFEND' });
+    expect(cmd.ok).toBe(true);
+    if (!cmd.ok) return;
+    expect(cmd.state.activeDefendBonusPct).toBe(10);
+    expect(cmd.state.guardFatigueStacks).toBe(4);
+
+    // Countering CHARGING boss: does NOT add guardFatigueStacks and logs no-fatigue message
+    const chargingBoss = makeUnit({
+      id: 'b0',
+      side: 'ENEMY',
+      name: 'Iron Sentinel',
+      role: 'BOSS',
+      enemyMechanic: 'CRUSHING_SLAM',
+      isCharging: true,
+      ownActions: 2,
+      gauge: 100,
+    });
+    const bossState = makeCombat([ally, chargingBoss], { cp: 3, guardFatigueStacks: 2 });
+    const bossDefCmd = issueMasterCommand(bossState, { type: 'DEFEND' });
+    expect(bossDefCmd.ok).toBe(true);
+    if (!bossDefCmd.ok) return;
+    expect(bossDefCmd.state.guardFatigueStacks).toBe(2); // unchanged!
+    expect(bossDefCmd.state.logs[bossDefCmd.state.logs.length - 1].text).toContain('tanpa kelelahan');
+
+    // Boss Telegraph counter remains 100% effective (18% Max HP + EXPOSED) even at max fatigue
+    const afterTelegraph = stepCombat(bossDefCmd.state, () => 0.5);
+    expect(afterTelegraph.units.find((u) => u.id === 'a0')!.currentHp).toBe(820);
+    expect(afterTelegraph.units.find((u) => u.id === 'b0')!.exposedActionsLeft).toBe(3);
   });
 });

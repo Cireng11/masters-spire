@@ -22,6 +22,7 @@ export const EQUIPMENT_TIER_LABEL: Record<EquipmentTier, string> = {
   1: 'Tier 1 • Iron',
   2: 'Tier 2 • Steel',
   3: 'Tier 3 • Abyssal',
+  4: 'Tier 4 • Relic',
 };
 
 export const EQUIPMENT_EFFECT_META: Record<
@@ -199,6 +200,56 @@ export const EQUIPMENT_TEMPLATES: EquipmentTemplate[] = [
     bonusSpd: 2,
     effect: 'PLAGUE_WARD_60',
     sellGold: 220,
+  },
+
+  // === TIER 4: RELIC (Eksklusif Hidden Boss Rift Sovereign — 2 Weapon, 2 Armor) ===
+  {
+    templateId: 'relic_riftbreaker_blade',
+    name: 'Riftbreaker Greatsword',
+    slot: 'WEAPON',
+    tier: 4,
+    bonusHp: 40,
+    bonusAtk: 38,
+    bonusDef: 4,
+    bonusSpd: 3,
+    effect: 'ARMOR_PIERCE_25',
+    sellGold: 500,
+  },
+  {
+    templateId: 'relic_sovereign_bloodfang',
+    name: 'Sovereign Bloodfang',
+    slot: 'WEAPON',
+    tier: 4,
+    bonusHp: 60,
+    bonusAtk: 35,
+    bonusDef: 0,
+    bonusSpd: 4,
+    effect: 'VAMPIRIC_10',
+    sellGold: 520,
+  },
+  {
+    templateId: 'relic_aegis_of_the_rift',
+    name: 'Aegis of the Rift',
+    slot: 'ARMOR',
+    tier: 4,
+    bonusHp: 190,
+    bonusAtk: 0,
+    bonusDef: 28,
+    bonusSpd: 1,
+    effect: 'BULWARK_AGGRO',
+    sellGold: 520,
+  },
+  {
+    templateId: 'relic_void_warded_mantle',
+    name: 'Void-Warded Mantle',
+    slot: 'ARMOR',
+    tier: 4,
+    bonusHp: 155,
+    bonusAtk: 6,
+    bonusDef: 24,
+    bonusSpd: 3,
+    effect: 'PLAGUE_WARD_60',
+    sellGold: 500,
   },
 ];
 

@@ -43,13 +43,14 @@ function makeHero(overrides: Partial<Hero> = {}): Hero {
 }
 
 describe('Equipment data, stats, and passive combat effects', () => {
-  it('defines at least 12 templates evenly split across 6 Weapons, 6 Armors, and 3 Tiers', () => {
-    expect(EQUIPMENT_TEMPLATES.length).toBeGreaterThanOrEqual(12);
-    expect(EQUIPMENT_TEMPLATES.filter((t) => t.slot === 'WEAPON')).toHaveLength(6);
-    expect(EQUIPMENT_TEMPLATES.filter((t) => t.slot === 'ARMOR')).toHaveLength(6);
+  it('defines 16 templates evenly split across 8 Weapons, 8 Armors, and 4 Tiers', () => {
+    expect(EQUIPMENT_TEMPLATES.length).toBeGreaterThanOrEqual(16);
+    expect(EQUIPMENT_TEMPLATES.filter((t) => t.slot === 'WEAPON')).toHaveLength(8);
+    expect(EQUIPMENT_TEMPLATES.filter((t) => t.slot === 'ARMOR')).toHaveLength(8);
     expect(EQUIPMENT_TEMPLATES.filter((t) => t.tier === 1)).toHaveLength(4);
     expect(EQUIPMENT_TEMPLATES.filter((t) => t.tier === 2)).toHaveLength(4);
     expect(EQUIPMENT_TEMPLATES.filter((t) => t.tier === 3)).toHaveLength(4);
+    expect(EQUIPMENT_TEMPLATES.filter((t) => t.tier === 4)).toHaveLength(4);
   });
 
   it('adds weapon and armor stat bonuses in computeHeroStats', () => {
@@ -232,7 +233,8 @@ describe('Outer Ruins Expeditions (30% / 35% / 40% drop rates & portrait coverag
     useGameStore.setState({
       highestFloorCleared: 0,
       activeRoster: [hero],
-      partyIds: [hero.id],
+      parties: { 1: [hero.id], 2: [] },
+      activePartyId: 1,
     });
 
     // Zone II requires F5 cleared
@@ -240,8 +242,8 @@ describe('Outer Ruins Expeditions (30% / 35% / 40% drop rates & portrait coverag
     // Zone III requires F8 cleared
     expect(useGameStore.getState().startExpedition('abyssal_rift').ok).toBe(false);
 
-    // Zone I is unlocked from start
-    const start1 = useGameStore.getState().startExpedition('outer_outskirts');
+    // Zone I is unlocked from start (roll 0.1 -> 38% direct combat)
+    const start1 = useGameStore.getState().startExpedition('outer_outskirts', () => 0.1);
     expect(start1.ok).toBe(true);
     expect(useGameStore.getState().dayCount).toBe(2);
     expect(useGameStore.getState().activeCombatState?.expeditionZoneId).toBe('outer_outskirts');
@@ -266,7 +268,7 @@ describe('Outer Ruins Expeditions (30% / 35% / 40% drop rates & portrait coverag
     expect(useGameStore.getState().highestFloorCleared).toBe(0);
 
     // Second run with drop roll (0.1 < 0.30) => adds Tier 1 item to inventory
-    expect(useGameStore.getState().startExpedition('outer_outskirts').ok).toBe(true);
+    expect(useGameStore.getState().startExpedition('outer_outskirts', () => 0.1).ok).toBe(true);
     const c2 = useGameStore.getState().activeCombatState!;
     useGameStore.setState({
       activeCombatState: {
@@ -320,7 +322,8 @@ describe('Hardcore Permadeath Equipment Loss (30% Lost vs 70% Saved)', () => {
 
     useGameStore.setState({
       activeRoster: [hero],
-      partyIds: [hero.id],
+      parties: { 1: [hero.id], 2: [] },
+      activePartyId: 1,
       inventory: [],
     });
 

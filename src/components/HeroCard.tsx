@@ -5,6 +5,9 @@ import type { EquipmentTier, Hero } from '../types';
 import { HeroPortrait } from './HeroPortrait';
 
 export function equipmentTierColor(tier: EquipmentTier): string {
+  if (tier === 4) {
+    return 'border-amber-300 bg-gradient-to-r from-amber-500/25 via-yellow-500/20 to-amber-500/25 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.35)]';
+  }
   if (tier === 3) return 'border-amber-400/60 bg-amber-500/15 text-amber-200';
   if (tier === 2) return 'border-sky-400/60 bg-sky-500/15 text-sky-200';
   return 'border-slate-600 bg-[#0B0F19] text-slate-300';

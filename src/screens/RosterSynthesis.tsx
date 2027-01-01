@@ -18,23 +18,26 @@ import { resolveDialogue } from '../engine/dialogueEngine';
 import { MAX_LEVEL, synthesisTransferExp } from '../engine/stats';
 import { MAX_SYNTH_BONUS_COUNT } from '../engine/synthesis';
 import { useGameStore } from '../store/useGameStore';
-import type { EquipmentSlot, Hero, Rarity, Role } from '../types';
+import { getAllPartyHeroIds, type EquipmentSlot, type Hero, type PartyId, type Rarity, type Role } from '../types';
 import { soundManager } from '../utils/soundManager';
 
 const ROLES: Array<'ALL' | Role> = ['ALL', 'TANK', 'WARRIOR', 'RANGER', 'MAGE', 'HEALER'];
 const RARITIES: Array<'ALL' | Rarity> = ['ALL', 1, 2, 3, 4];
+type RosterTab = 'party1' | 'party2' | 'bench';
 
 export function RosterSynthesis() {
   const activeRoster = useGameStore((s) => s.activeRoster);
-  const partyIds = useGameStore((s) => s.partyIds);
+  const parties = useGameStore((s) => s.parties);
   const resources = useGameStore((s) => s.resources);
   const inventory = useGameStore((s) => s.inventory ?? []);
-  const togglePartyMember = useGameStore((s) => s.togglePartyMember);
+  const assignToParty = useGameStore((s) => s.assignToParty);
+  const removeFromParty = useGameStore((s) => s.removeFromParty);
   const synthesize = useGameStore((s) => s.synthesize);
   const equipItem = useGameStore((s) => s.equipItem);
   const unequipItem = useGameStore((s) => s.unequipItem);
   const salvageItem = useGameStore((s) => s.salvageItem);
 
+  const [rosterTab, setRosterTab] = useState<RosterTab>('party1');
   const [roleFilter, setRoleFilter] = useState<'ALL' | Role>('ALL');
   const [rarityFilter, setRarityFilter] = useState<'ALL' | Rarity>('ALL');
   const [sideTab, setSideTab] = useState<'synthesis' | 'equipment'>('synthesis');
@@ -56,20 +59,47 @@ export function RosterSynthesis() {
     [activeRoster],
   );
 
+  const allPartyIdSet = useMemo(() => getAllPartyHeroIds(parties), [parties]);
+
+  const party1Heroes = useMemo(
+    () =>
+      parties[1]
+        .map((id) => aliveRoster.find((h) => h.id === id))
+        .filter((h): h is Hero => Boolean(h)),
+    [parties, aliveRoster],
+  );
+
+  const party2Heroes = useMemo(
+    () =>
+      parties[2]
+        .map((id) => aliveRoster.find((h) => h.id === id))
+        .filter((h): h is Hero => Boolean(h)),
+    [parties, aliveRoster],
+  );
+
+  const benchHeroes = useMemo(
+    () => aliveRoster.filter((h) => !allPartyIdSet.has(h.id)),
+    [aliveRoster, allPartyIdSet],
+  );
+
+  const currentTabHeroes =
+    rosterTab === 'party1' ? party1Heroes : rosterTab === 'party2' ? party2Heroes : benchHeroes;
+
   const filteredRoster = useMemo(
     () =>
-      aliveRoster.filter(
+      currentTabHeroes.filter(
         (h) =>
           (roleFilter === 'ALL' || h.role === roleFilter) &&
           (rarityFilter === 'ALL' || h.rarity === rarityFilter),
       ),
-    [aliveRoster, roleFilter, rarityFilter],
+    [currentTabHeroes, roleFilter, rarityFilter],
   );
 
   const mainHero = aliveRoster.find((h) => h.id === mainHeroId) ?? null;
   const equipHero =
     aliveRoster.find((h) => h.id === equipHeroId) ??
-    aliveRoster.find((h) => partyIds.includes(h.id)) ??
+    party1Heroes[0] ??
+    party2Heroes[0] ??
     aliveRoster[0] ??
     null;
 
@@ -83,7 +113,7 @@ export function RosterSynthesis() {
 
   const fodders = fodderIds
     .map((id) => aliveRoster.find((h) => h.id === id))
-    .filter((h): h is Hero => h !== undefined && h.id !== mainHeroId && !partyIds.includes(h.id));
+    .filter((h): h is Hero => h !== undefined && h.id !== mainHeroId && !allPartyIdSet.has(h.id));
 
   const goldCost = mainHero ? 80 * mainHero.rarity : 0;
   const expPreview = fodders.reduce((sum, f) => sum + synthesisTransferExp(f), 0);
@@ -115,8 +145,8 @@ export function RosterSynthesis() {
     mainHero && fodders.length >= 1 && fodders.length <= 3 && resources.gold >= goldCost,
   );
 
-  const handleToggleParty = (heroId: string) => {
-    const res = togglePartyMember(heroId);
+  const handleAssignParty = (heroId: string, targetPartyId: PartyId) => {
+    const res = assignToParty(heroId, targetPartyId);
     if (!res.ok) {
       setFeedback({ text: res.reason, isErr: true });
       return;
@@ -125,6 +155,15 @@ export function RosterSynthesis() {
     if (fodderIds.includes(heroId)) {
       setFodderIds((prev) => prev.filter((id) => id !== heroId));
     }
+  };
+
+  const handleRemoveFromParty = (heroId: string) => {
+    const res = removeFromParty(heroId);
+    if (!res.ok) {
+      setFeedback({ text: res.reason, isErr: true });
+      return;
+    }
+    soundManager.play('click');
   };
 
   const handleSelectMain = (heroId: string) => {
@@ -144,7 +183,7 @@ export function RosterSynthesis() {
   };
 
   const handleToggleFodder = (heroId: string) => {
-    if (heroId === mainHeroId || partyIds.includes(heroId)) return;
+    if (heroId === mainHeroId || allPartyIdSet.has(heroId)) return;
     soundManager.play('click');
     setFodderIds((prev) => {
       if (prev.includes(heroId)) return prev.filter((id) => id !== heroId);
@@ -254,62 +293,117 @@ export function RosterSynthesis() {
       )}
 
       <div className="grid gap-4 lg:grid-cols-12">
-        {/* Roster Grid */}
+        {/* Roster & Dual Party Management */}
         <section className="space-y-3 lg:col-span-8">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#1B2230] p-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-100">
-              <Users className="h-4 w-4 text-[#C59B27]" />
-              <span>
-                Roster Aktif ({aliveRoster.length}/20) • Party ({partyIds.length}/4)
-              </span>
+          <div className="space-y-2.5 rounded-lg border border-slate-700/80 bg-[#1B2230] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                <Users className="h-4 w-4 text-[#C59B27]" />
+                <span>Roster Aktif ({aliveRoster.length}/20)</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <select
+                  value={roleFilter}
+                  onChange={(e) => setRoleFilter(e.target.value as 'ALL' | Role)}
+                  className="rounded border border-slate-700 bg-[#0B0F19] px-2 py-1 text-xs text-slate-200"
+                >
+                  {ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      Role: {r}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={String(rarityFilter)}
+                  onChange={(e) =>
+                    setRarityFilter(
+                      e.target.value === 'ALL' ? 'ALL' : (Number(e.target.value) as Rarity),
+                    )
+                  }
+                  className="rounded border border-slate-700 bg-[#0B0F19] px-2 py-1 text-xs text-slate-200"
+                >
+                  {RARITIES.map((r) => (
+                    <option key={String(r)} value={String(r)}>
+                      {r === 'ALL' ? 'Rarity: ALL' : `${r}★`}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              <select
-                value={roleFilter}
-                onChange={(e) => setRoleFilter(e.target.value as 'ALL' | Role)}
-                className="rounded border border-slate-700 bg-[#0B0F19] px-2 py-1 text-xs text-slate-200"
+
+            {/* 3 Separated Tabs: Party 1, Party 2, Cadangan */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.play('click');
+                  setRosterTab('party1');
+                }}
+                className={`min-h-[38px] rounded border px-2 py-1.5 text-xs font-bold transition ${
+                  rosterTab === 'party1'
+                    ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                    : 'border-slate-700 bg-[#0B0F19] text-slate-300 hover:border-slate-500'
+                }`}
               >
-                {ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    Role: {r}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={String(rarityFilter)}
-                onChange={(e) =>
-                  setRarityFilter(
-                    e.target.value === 'ALL' ? 'ALL' : (Number(e.target.value) as Rarity),
-                  )
-                }
-                className="rounded border border-slate-700 bg-[#0B0F19] px-2 py-1 text-xs text-slate-200"
+                Party 1 ({party1Heroes.length}/4)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.play('click');
+                  setRosterTab('party2');
+                }}
+                className={`min-h-[38px] rounded border px-2 py-1.5 text-xs font-bold transition ${
+                  rosterTab === 'party2'
+                    ? 'border-sky-400 bg-sky-500/25 text-sky-100 ring-1 ring-sky-400/70'
+                    : 'border-slate-700 bg-[#0B0F19] text-slate-300 hover:border-slate-500'
+                }`}
               >
-                {RARITIES.map((r) => (
-                  <option key={String(r)} value={String(r)}>
-                    {r === 'ALL' ? 'Rarity: ALL' : `${r}★`}
-                  </option>
-                ))}
-              </select>
+                Party 2 ({party2Heroes.length}/4)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.play('click');
+                  setRosterTab('bench');
+                }}
+                className={`min-h-[38px] rounded border px-2 py-1.5 text-xs font-bold transition ${
+                  rosterTab === 'bench'
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-400/70'
+                    : 'border-slate-700 bg-[#0B0F19] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                Cadangan ({benchHeroes.length})
+              </button>
             </div>
           </div>
 
           {filteredRoster.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-700 bg-[#1B2230]/50 p-8 text-center text-xs text-slate-400">
-              Tidak ada hero yang cocok dengan filter. Lakukan Summon di Lobby terlebih dahulu.
+              {rosterTab === 'party1'
+                ? 'Party 1 masih kosong. Buka tab Cadangan untuk menambahkan hero ke Party 1.'
+                : rosterTab === 'party2'
+                  ? 'Party 2 masih kosong. Buka tab Cadangan untuk menambahkan hero ke Party 2.'
+                  : 'Tidak ada hero di Cadangan yang cocok dengan filter. Semua hero sudah masuk party atau lakukan Summon di Lobby.'}
             </div>
           ) : (
             <div className="grid gap-2.5 sm:grid-cols-2">
               {filteredRoster.map((hero) => {
-                const inParty = partyIds.includes(hero.id);
+                const inParty1 = parties[1].includes(hero.id);
+                const inParty2 = parties[2].includes(hero.id);
+                const inAnyParty = inParty1 || inParty2;
                 const isMain = mainHeroId === hero.id;
                 const isFodder = fodderIds.includes(hero.id);
                 const isEquipTarget = sideTab === 'equipment' && equipHero?.id === hero.id;
                 const readyUpStar = hero.rarity < 4 && hero.level >= MAX_LEVEL[hero.rarity];
+                const otherPartyId: PartyId = inParty1 ? 2 : 1;
+                const otherPartyFull = parties[otherPartyId].length >= 4;
+
                 return (
                   <HeroCard
                     key={hero.id}
                     hero={hero}
-                    inParty={inParty}
+                    inParty={inAnyParty}
                     selected={isMain || isFodder || isEquipTarget}
                     badge={
                       isMain
@@ -323,53 +417,108 @@ export function RosterSynthesis() {
                               : undefined
                     }
                     action={
-                      <div className="grid grid-cols-4 gap-1 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleParty(hero.id)}
-                          className={`min-h-[34px] rounded border font-semibold transition ${
-                            inParty
-                              ? 'border-[#22C55E] bg-[#22C55E]/20 text-[#22C55E]'
-                              : 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-slate-400'
-                          }`}
-                        >
-                          {inParty ? 'Keluar' : '+Party'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectEquipHero(hero.id)}
-                          className={`min-h-[34px] rounded border font-semibold transition ${
-                            isEquipTarget
-                              ? 'border-sky-400 bg-sky-500/25 text-sky-200'
-                              : 'border-slate-600 bg-[#0B0F19] text-sky-300 hover:border-sky-400'
-                          }`}
-                        >
-                          Equip
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectMain(hero.id)}
-                          className={`min-h-[34px] rounded border font-semibold transition ${
-                            isMain
-                              ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
-                              : 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-[#C59B27]'
-                          }`}
-                        >
-                          {isMain ? 'Utama✓' : 'Utama'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={inParty || isMain || (!isFodder && fodderIds.length >= 3)}
-                          onClick={() => handleToggleFodder(hero.id)}
-                          className={`min-h-[34px] rounded border font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 ${
-                            isFodder
-                              ? 'border-[#A61C3C] bg-[#A61C3C] text-white'
-                              : 'border-slate-600 bg-[#0B0F19] text-rose-300 hover:border-[#A61C3C]'
-                          }`}
-                        >
-                          {isFodder ? 'Tumbal✓' : 'Tumbal'}
-                        </button>
-                      </div>
+                      inAnyParty ? (
+                        <div className="space-y-1.5 text-[11px]">
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFromParty(hero.id)}
+                              className="min-h-[34px] rounded border border-rose-500/60 bg-rose-500/15 font-semibold text-rose-200 transition hover:bg-rose-500/25"
+                            >
+                              Keluarkan
+                            </button>
+                            <button
+                              type="button"
+                              disabled={otherPartyFull}
+                              onClick={() => handleAssignParty(hero.id, otherPartyId)}
+                              className="min-h-[34px] rounded border border-sky-400/60 bg-sky-500/15 font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-35"
+                            >
+                              Pindah → P{otherPartyId}
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectEquipHero(hero.id)}
+                              className={`min-h-[32px] rounded border font-semibold transition ${
+                                isEquipTarget
+                                  ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+                                  : 'border-slate-600 bg-[#0B0F19] text-sky-300 hover:border-sky-400'
+                              }`}
+                            >
+                              Equip
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectMain(hero.id)}
+                              className={`min-h-[32px] rounded border font-semibold transition ${
+                                isMain
+                                  ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                                  : 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-[#C59B27]'
+                              }`}
+                            >
+                              {isMain ? 'Utama✓' : 'Utama'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 text-[11px]">
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              type="button"
+                              disabled={parties[1].length >= 4}
+                              onClick={() => handleAssignParty(hero.id, 1)}
+                              className="min-h-[34px] rounded border border-[#C59B27]/70 bg-[#C59B27]/15 font-semibold text-amber-200 transition hover:bg-[#C59B27]/25 disabled:cursor-not-allowed disabled:opacity-35"
+                            >
+                              + Party 1
+                            </button>
+                            <button
+                              type="button"
+                              disabled={parties[2].length >= 4}
+                              onClick={() => handleAssignParty(hero.id, 2)}
+                              className="min-h-[34px] rounded border border-sky-400/70 bg-sky-500/15 font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-35"
+                            >
+                              + Party 2
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectEquipHero(hero.id)}
+                              className={`min-h-[32px] rounded border font-semibold transition ${
+                                isEquipTarget
+                                  ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+                                  : 'border-slate-600 bg-[#0B0F19] text-sky-300 hover:border-sky-400'
+                              }`}
+                            >
+                              Equip
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectMain(hero.id)}
+                              className={`min-h-[32px] rounded border font-semibold transition ${
+                                isMain
+                                  ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                                  : 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-[#C59B27]'
+                              }`}
+                            >
+                              {isMain ? 'Utama✓' : 'Utama'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isMain || (!isFodder && fodderIds.length >= 3)}
+                              onClick={() => handleToggleFodder(hero.id)}
+                              className={`min-h-[32px] rounded border font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                                isFodder
+                                  ? 'border-[#A61C3C] bg-[#A61C3C] text-white'
+                                  : 'border-slate-600 bg-[#0B0F19] text-rose-300 hover:border-[#A61C3C]'
+                              }`}
+                            >
+                              {isFodder ? 'Tumbal✓' : 'Tumbal'}
+                            </button>
+                          </div>
+                        </div>
+                      )
                     }
                   />
                 );

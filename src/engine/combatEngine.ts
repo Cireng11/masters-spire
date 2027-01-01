@@ -29,6 +29,10 @@ export type CommandResult =
   | { ok: true; state: ActiveCombatState }
   | { ok: false; reason: string };
 
+export function getGuardDefBonusPct(guardFatigueStacks: number): number {
+  return Math.max(10, 40 - guardFatigueStacks * 10);
+}
+
 function nextLogId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return `log_${globalThis.crypto.randomUUID()}`;
@@ -161,6 +165,7 @@ export function initCombatState(
     focusTargetEnemyId: null,
     focusActionsLeft: 0,
     defendActionsLeft: 0,
+    guardFatigueStacks: 0,
     units,
     logs: [
       {
@@ -177,12 +182,14 @@ export function initCombatState(
 export function initExpeditionCombatState(
   zoneId: string,
   party: Hero[],
+  options?: { dropBonus?: number },
 ): ActiveCombatState {
   const zone = EXPEDITION_BY_ID[zoneId];
   if (!zone) {
     throw new Error(`Unknown expedition zone: ${zoneId}`);
   }
   const units = buildCombatUnits(party, zone.scaleFloor, zone.enemies, `exp_${zone.id}`);
+  const dropBonus = options?.dropBonus ?? 0;
 
   return {
     floor: zone.scaleFloor,
@@ -194,16 +201,144 @@ export function initExpeditionCombatState(
     focusTargetEnemyId: null,
     focusActionsLeft: 0,
     defendActionsLeft: 0,
+    guardFatigueStacks: 0,
     units,
     logs: [
       {
         id: nextLogId(),
         turn: 0,
-        text: `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name}`,
+        text:
+          dropBonus > 0
+            ? `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name} (Bonus Drop +${Math.round(dropBonus * 100)}%)`
+            : `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name}`,
         type: 'SYSTEM',
       },
     ],
     status: 'ONGOING',
+    ...(dropBonus > 0 ? { dropBonus } : {}),
+  };
+}
+
+export function initRiftSovereignCombatState(
+  zoneId: string,
+  party: Hero[],
+): ActiveCombatState {
+  const zone = EXPEDITION_BY_ID[zoneId];
+  if (!zone) {
+    throw new Error(`Unknown expedition zone: ${zoneId}`);
+  }
+  const allyUnits = buildCombatUnits(party, zone.scaleFloor, [], `rift_${zone.id}`);
+  const baseBoss = enemyScaling(zone.scaleFloor, 'BOSS');
+  const bossUnit: CombatUnitSnapshot = {
+    id: `rift_sovereign_${zone.id}`,
+    side: 'ENEMY',
+    slotIndex: 0,
+    name: 'Rift Sovereign',
+    archetypeId: 'rift_sovereign',
+    role: 'BOSS',
+    maxHp: Math.round(baseBoss.maxHp * 1.35),
+    currentHp: Math.round(baseBoss.maxHp * 1.35),
+    atk: Math.round(baseBoss.atk * 1.35),
+    def: Math.round(baseBoss.def * 1.35),
+    spd: baseBoss.spd + 1,
+    gauge: 0,
+    alive: true,
+    morale: 75,
+    traits: [],
+    ownActions: 0,
+    stunActionsLeft: 0,
+    poisonActionsLeft: 0,
+    slowActionsLeft: 0,
+    tabahUsed: false,
+    enemyMechanic: 'WARDEN_PHASE2_AOE',
+    isHiddenBoss: true,
+  };
+
+  return {
+    floor: zone.scaleFloor,
+    isFirstClear: false,
+    expeditionZoneId: zone.id,
+    allyActionCount: 0,
+    cp: 3,
+    commandCooldownActionsLeft: 0,
+    focusTargetEnemyId: null,
+    focusActionsLeft: 0,
+    defendActionsLeft: 0,
+    guardFatigueStacks: 0,
+    units: [...allyUnits, bossUnit],
+    logs: [
+      {
+        id: nextLogId(),
+        turn: 0,
+        text: `⚡ ANOMALI! Rift Sovereign muncul di ${zone.code}: ${zone.name}!`,
+        type: 'SYSTEM',
+      },
+    ],
+    status: 'ONGOING',
+    isHiddenBoss: true,
+  };
+}
+
+export const GILDED_MIMIC_FLEE_ACTIONS = 10;
+
+export function initGildedMimicCombatState(
+  zoneId: string,
+  party: Hero[],
+): ActiveCombatState {
+  const zone = EXPEDITION_BY_ID[zoneId];
+  if (!zone) {
+    throw new Error(`Unknown expedition zone: ${zoneId}`);
+  }
+  const allyUnits = buildCombatUnits(party, zone.scaleFloor, [], `mimic_${zone.id}`);
+  const baseMelee = enemyScaling(zone.scaleFloor, 'MELEE');
+  const mimicHp = Math.round(baseMelee.maxHp * 2.8);
+  const mimicUnit: CombatUnitSnapshot = {
+    id: `gilded_mimic_${zone.id}`,
+    side: 'ENEMY',
+    slotIndex: 0,
+    name: 'Gilded Mimic',
+    archetypeId: 'gilded_mimic',
+    role: 'MELEE',
+    maxHp: mimicHp,
+    currentHp: mimicHp,
+    atk: Math.max(4, Math.round(baseMelee.atk * 0.65)),
+    def: Math.round(baseMelee.def * 2.0),
+    spd: Math.max(8, baseMelee.spd - 1),
+    gauge: 0,
+    alive: true,
+    morale: 75,
+    traits: [],
+    ownActions: 0,
+    stunActionsLeft: 0,
+    poisonActionsLeft: 0,
+    slowActionsLeft: 0,
+    tabahUsed: false,
+    fleeAfterAllyActions: GILDED_MIMIC_FLEE_ACTIONS,
+  };
+
+  return {
+    floor: zone.scaleFloor,
+    isFirstClear: false,
+    expeditionZoneId: zone.id,
+    allyActionCount: 0,
+    cp: 3,
+    commandCooldownActionsLeft: 0,
+    focusTargetEnemyId: null,
+    focusActionsLeft: 0,
+    defendActionsLeft: 0,
+    guardFatigueStacks: 0,
+    units: [...allyUnits, mimicUnit],
+    logs: [
+      {
+        id: nextLogId(),
+        turn: 0,
+        text: `💰 ANOMALI! Gilded Mimic muncul di ${zone.code}: ${zone.name}! Kalahkan sebelum ${GILDED_MIMIC_FLEE_ACTIONS} aksi sekutu!`,
+        type: 'SYSTEM',
+      },
+    ],
+    status: 'ONGOING',
+    fleeAfterAllyActions: GILDED_MIMIC_FLEE_ACTIONS,
+    isGildedMimic: true,
   };
 }
 
@@ -311,8 +446,11 @@ function applyDamage(
   }
 
   const effectiveAtk = attacker.atk * atkMorale.atkMult * traitAtkMod * passiveAtkMult * skillMult;
+  const defendBonusPct = state.activeDefendBonusPct ?? 40;
   const defendMult =
-    defender.side === 'ALLY' && state.defendActionsLeft > 0 && !ignoreDefendBuff ? 1.4 : 1.0;
+    defender.side === 'ALLY' && state.defendActionsLeft > 0 && !ignoreDefendBuff
+      ? 1 + defendBonusPct / 100
+      : 1.0;
   const effectiveDef =
     defender.def * defMorale.defMult * traitDefMod * defendMult * Math.max(0, 1 - defIgnore);
 
@@ -586,6 +724,24 @@ export function stepCombat(
         enemy.exposedActionsLeft = Math.max(0, (enemy.exposedActionsLeft ?? 0) - 1);
       }
     }
+
+    updateCombatStatus(state);
+    if (state.status === 'ONGOING' || !state.status) {
+      const fleeLimit =
+        state.fleeAfterAllyActions ??
+        state.units.find(
+          (u) => u.side === 'ENEMY' && u.alive && typeof u.fleeAfterAllyActions === 'number',
+        )?.fleeAfterAllyActions;
+      if (typeof fleeLimit === 'number' && state.allyActionCount >= fleeLimit) {
+        state.status = 'ESCAPED';
+        pushLog(
+          state,
+          '💰 Gilded Mimic melarikan diri membawa hartanya sebelum berhasil ditumbangkan!',
+          'SYSTEM',
+        );
+        return state;
+      }
+    }
   } else if (livingAllies.length > 0) {
     // Enemy turn
     if (actor.enemyMechanic === 'ENEMY_HEAL') {
@@ -770,10 +926,25 @@ export function issueMasterCommand(
 
   if (cmd.type === 'DEFEND') {
     if (state.cp < 1) return { ok: false, reason: 'CP tidak cukup (butuh 1 CP).' };
+    const hasChargingEnemy = state.units.some(
+      (u) => u.side === 'ENEMY' && u.alive && u.isCharging,
+    );
+    const currentStacks = state.guardFatigueStacks ?? 0;
+    const bonusDefPct = getGuardDefBonusPct(currentStacks);
     state.cp -= 1;
     state.defendActionsLeft = 8;
+    state.activeDefendBonusPct = bonusDefPct;
     state.commandCooldownActionsLeft = 4;
-    pushLog(state, 'Master: Formasi Bertahan (+40% DEF)!', 'COMMAND');
+    if (hasChargingEnemy) {
+      pushLog(
+        state,
+        `Master: Formasi Bertahan (+${bonusDefPct}% DEF) — mematahkan Telegraph musuh tanpa kelelahan!`,
+        'COMMAND',
+      );
+    } else {
+      state.guardFatigueStacks = currentStacks + 1;
+      pushLog(state, `Master: Formasi Bertahan (+${bonusDefPct}% DEF)!`, 'COMMAND');
+    }
     return { ok: true, state };
   }
 

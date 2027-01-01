@@ -76,7 +76,12 @@ describe('useGameStore & saveCodec integration', () => {
     // 4. Emergency Recruit: blocked when roster non-empty, succeeds when roster=0 & gems<100 (+5 Days)
     expect(useGameStore.getState().emergencyRecruit().ok).toBe(false);
 
-    useGameStore.setState({ activeRoster: [], partyIds: [], resources: { gold: 0, gems: 50, pityCounter: 0 } });
+    useGameStore.setState({
+      activeRoster: [],
+      parties: { 1: [], 2: [] },
+      activePartyId: 1,
+      resources: { gold: 0, gems: 50, pityCounter: 0 },
+    });
     const erRes = useGameStore.getState().emergencyRecruit(() => 0.2);
     expect(erRes.ok).toBe(true);
     if (erRes.ok) {
@@ -93,7 +98,8 @@ describe('useGameStore & saveCodec integration', () => {
     useGameStore.setState({
       resources: { gold: 200, gems: 0, pityCounter: 0 },
       activeRoster: [h1, h2],
-      partyIds: ['h1', 'h2'],
+      parties: { 1: ['h1', 'h2'], 2: [] },
+      activePartyId: 1,
     });
 
     // 1 injured hero => 50 + 30 = 80 Gold, +0 Day
@@ -114,7 +120,8 @@ describe('useGameStore & saveCodec integration', () => {
     useGameStore.setState({
       highestFloorCleared: 4,
       activeRoster: [tank],
-      partyIds: ['boss_killer'],
+      parties: { 1: ['boss_killer'], 2: [] },
+      activePartyId: 1,
     });
     const startF5 = useGameStore.getState().startFloor(5);
     expect(startF5.ok).toBe(true);
@@ -149,7 +156,8 @@ describe('useGameStore & saveCodec integration', () => {
     useGameStore.setState({
       resources: { gold: 0, gems: 0, pityCounter: 0 },
       activeRoster: [heroA, heroB],
-      partyIds: ['a', 'b'],
+      parties: { 1: ['a', 'b'], 2: [] },
+      activePartyId: 1,
     });
 
     // Enter Floor 1 (First Clear) => persists activeCombatState immediately
@@ -196,7 +204,7 @@ describe('useGameStore & saveCodec integration', () => {
     expect(useGameStore.getState().highestFloorCleared).toBe(1);
     expect(useGameStore.getState().fallenRoster).toHaveLength(1);
     expect(useGameStore.getState().fallenRoster[0].deathInfo?.killedBy).toBe('Slime #1');
-    expect(useGameStore.getState().partyIds).toEqual(['a']);
+    expect(useGameStore.getState().parties).toEqual({ 1: ['a'], 2: [] });
 
     // Re-run Floor 1 => 30% Gold (36), 0 Gem, 60% EXP (90), +1 Day
     const enterRerun = useGameStore.getState().startFloor(1);
@@ -252,5 +260,101 @@ describe('useGameStore & saveCodec integration', () => {
     // Ensure storage key is exported and persist API exists
     expect(SAVE_STORAGE_KEY).toBe('masters-spire-save-v1');
     expect(typeof useGameStore.persist.rehydrate).toBe('function');
+  });
+
+  it('supports Dual Party (Party 1 & Party 2), mutual exclusivity, permadeath cleanup, and Potion consumable economy', () => {
+    const heroes = [
+      makeHero({ id: 'h1', name: 'Hero 1' }),
+      makeHero({ id: 'h2', name: 'Hero 2' }),
+      makeHero({ id: 'h3', name: 'Hero 3' }),
+      makeHero({ id: 'h4', name: 'Hero 4' }),
+      makeHero({ id: 'h5', name: 'Hero 5' }),
+    ];
+    useGameStore.setState({
+      activeRoster: heroes,
+      parties: { 1: [], 2: [] },
+      activePartyId: 1,
+      resources: { gold: 200, gems: 0, pityCounter: 0 },
+      potions: 3,
+    });
+
+    // Assign heroes to Party 1 and Party 2
+    expect(useGameStore.getState().assignToParty('h1', 1).ok).toBe(true);
+    expect(useGameStore.getState().assignToParty('h2', 1).ok).toBe(true);
+    expect(useGameStore.getState().assignToParty('h3', 2).ok).toBe(true);
+    expect(useGameStore.getState().parties).toEqual({ 1: ['h1', 'h2'], 2: ['h3'] });
+
+    // Mutual exclusivity via setParty: cannot place h1 (already in Party 1) into Party 2
+    expect(useGameStore.getState().setParty(['h1', 'h3'], 2).ok).toBe(false);
+
+    // Moving h2 to Party 2 via assignToParty cleanly removes it from Party 1
+    expect(useGameStore.getState().assignToParty('h2', 2).ok).toBe(true);
+    expect(useGameStore.getState().parties).toEqual({ 1: ['h1'], 2: ['h3', 'h2'] });
+
+    // Removing h2 returns it to Cadangan
+    expect(useGameStore.getState().removeFromParty('h2').ok).toBe(true);
+    expect(useGameStore.getState().parties).toEqual({ 1: ['h1'], 2: ['h3'] });
+
+    // Deploying with Party 2 uses Party 2's heroes
+    useGameStore.getState().setActivePartyId(2);
+    const startP2 = useGameStore.getState().startFloor(1);
+    expect(startP2.ok).toBe(true);
+    const allyIds = useGameStore
+      .getState()
+      .activeCombatState!.units.filter((u) => u.side === 'ALLY')
+      .map((u) => u.id);
+    expect(allyIds).toEqual(['h3']);
+    expect(useGameStore.getState().activeCombatState!.guardFatigueStacks).toBe(0);
+
+    // Potion command consumes 1 Potion immediately + 2 CP
+    const c = useGameStore.getState().activeCombatState!;
+    useGameStore.setState({
+      activeCombatState: {
+        ...c,
+        units: c.units.map((u) => (u.id === 'h3' ? { ...u, currentHp: 20 } : u)),
+      },
+    });
+    const potCmd = useGameStore.getState().executeMasterCommand({ type: 'POTION', targetId: 'h3' });
+    expect(potCmd.ok).toBe(true);
+    expect(useGameStore.getState().potions).toBe(2);
+
+    // When potions === 0, POTION command is rejected even with enough CP
+    useGameStore.setState({
+      potions: 0,
+      activeCombatState: {
+        ...useGameStore.getState().activeCombatState!,
+        cp: 3,
+        commandCooldownActionsLeft: 0,
+      },
+    });
+    const emptyPotCmd = useGameStore
+      .getState()
+      .executeMasterCommand({ type: 'POTION', targetId: 'h3' });
+    expect(emptyPotCmd.ok).toBe(false);
+
+    // Permadeath removes fallen hero from Party 2
+    useGameStore.setState({
+      activeCombatState: {
+        ...useGameStore.getState().activeCombatState!,
+        status: 'DEFEAT',
+        units: useGameStore
+          .getState()
+          .activeCombatState!.units.map((u) =>
+            u.side === 'ALLY' ? { ...u, currentHp: 0, alive: false } : u,
+          ),
+      },
+    });
+    expect(useGameStore.getState().resolveCombat().ok).toBe(true);
+    expect(useGameStore.getState().parties).toEqual({ 1: ['h1'], 2: [] });
+
+    // Starting floor with empty Party 2 is rejected
+    expect(useGameStore.getState().startFloor(1).ok).toBe(false);
+
+    // Lobby Supply Shop: buyPotion costs 120 Gold -> +1 Potion
+    const buy1 = useGameStore.getState().buyPotion();
+    expect(buy1).toEqual({ ok: true, goldCost: 120, potions: 1 });
+    expect(useGameStore.getState().resources.gold).toBe(80);
+    // Not enough gold for second potion (80 < 120)
+    expect(useGameStore.getState().buyPotion().ok).toBe(false);
   });
 });

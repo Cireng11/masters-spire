@@ -14,6 +14,9 @@ export interface ExpeditionZone {
   expPerHero: number;
   dropTier: EquipmentTier;
   dropChance: number; // 0.30 | 0.35 | 0.40
+  gemDropChance: number; // 0.25 | 0.30 | 0.35
+  gemRewardRange: [number, number];
+  merchantCost: number; // 100 | 200 | 300
   enemies: FloorEnemySpec[];
   description: string;
 }
@@ -31,6 +34,9 @@ export const EXPEDITION_ZONES: ExpeditionZone[] = [
     expPerHero: 220,
     dropTier: 1,
     dropChance: 0.3,
+    gemDropChance: 0.25,
+    gemRewardRange: [15, 25],
+    merchantCost: 100,
     enemies: [
       { name: 'Skeleton Warrior', enemyClass: 'MELEE', count: 2 },
       { name: 'Goblin Archer', enemyClass: 'RANGED', count: 1 },
@@ -51,6 +57,9 @@ export const EXPEDITION_ZONES: ExpeditionZone[] = [
     expPerHero: 1250,
     dropTier: 2,
     dropChance: 0.35,
+    gemDropChance: 0.3,
+    gemRewardRange: [25, 40],
+    merchantCost: 200,
     enemies: [
       { name: 'Venom Stalker', enemyClass: 'MELEE', count: 2, mechanic: 'POISON' },
       { name: 'Fallen Knight', enemyClass: 'MELEE', count: 1 },
@@ -71,6 +80,9 @@ export const EXPEDITION_ZONES: ExpeditionZone[] = [
     expPerHero: 2900,
     dropTier: 3,
     dropChance: 0.4,
+    gemDropChance: 0.35,
+    gemRewardRange: [40, 60],
+    merchantCost: 300,
     enemies: [
       { name: 'Gargoyle', enemyClass: 'MELEE', count: 2 },
       { name: 'Void Caster', enemyClass: 'RANGED', count: 1, mechanic: 'AOE_2_70PCT' },
@@ -85,12 +97,36 @@ export const EXPEDITION_BY_ID: Record<string, ExpeditionZone> = Object.fromEntri
   EXPEDITION_ZONES.map((z) => [z.id, z]),
 );
 
+export function rollRangeInt(min: number, max: number, rng: () => number = Math.random): number {
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
 export function rollExpeditionDrop(
   zone: ExpeditionZone,
   rng: () => number = Math.random,
+  bonusChance = 0,
 ): EquipmentItem | null {
-  if (rng() < zone.dropChance) {
+  const effectiveChance = Math.min(1, zone.dropChance + bonusChance);
+  if (rng() < effectiveChance) {
     return rollEquipmentFromTier(zone.dropTier, rng);
   }
   return null;
+}
+
+export const EXPEDITION_POTION_DROP_CHANCE = 0.25;
+
+export function rollExpeditionPotions(rng: () => number = Math.random): number {
+  return rng() < EXPEDITION_POTION_DROP_CHANCE ? rollRangeInt(1, 2, rng) : 0;
+}
+
+export function rollExpeditionGems(
+  zone: ExpeditionZone,
+  rng: () => number = Math.random,
+  bonusChance = 0,
+): number {
+  const effectiveChance = Math.min(1, zone.gemDropChance + bonusChance);
+  if (rng() < effectiveChance) {
+    return rollRangeInt(zone.gemRewardRange[0], zone.gemRewardRange[1], rng);
+  }
+  return 0;
 }

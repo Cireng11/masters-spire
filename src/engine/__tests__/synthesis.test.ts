@@ -38,7 +38,8 @@ describe('synthesis', () => {
       ...INITIAL_GAME_STATE,
       resources: { gold: 500, gems: 0, pityCounter: 0 },
       activeRoster: [main, penakut, loyal, egois, fodder1, fodder2],
-      partyIds: ['main'],
+      parties: { 1: ['main'], 2: [] },
+      activePartyId: 1,
     };
 
     const res = synthesizeHeroes(state, 'main', ['f1', 'f2']);
@@ -80,7 +81,8 @@ describe('synthesis', () => {
       ...INITIAL_GAME_STATE,
       resources: { gold: 500, gems: 0, pityCounter: 0 },
       activeRoster: [main, f1, f2],
-      partyIds: ['main'],
+      parties: { 1: ['main'], 2: [] },
+      activePartyId: 1,
     };
 
     const res = synthesizeHeroes(state, 'main', ['f1', 'f2']);
@@ -97,18 +99,20 @@ describe('synthesis', () => {
     expect(stats.atk).toBe(expectedAtk);
   });
 
-  it('rejects sacrificing a hero that is in active partyIds', () => {
+  it('rejects sacrificing a hero that is in Party 1 or Party 2', () => {
     const main = makeHero('main');
-    const inParty = makeHero('f1');
+    const inParty1 = makeHero('f1');
+    const inParty2 = makeHero('f2');
     const state: GameState = {
       ...INITIAL_GAME_STATE,
       resources: { gold: 500, gems: 0, pityCounter: 0 },
-      activeRoster: [main, inParty],
-      partyIds: ['main', 'f1'],
+      activeRoster: [main, inParty1, inParty2],
+      parties: { 1: ['main', 'f1'], 2: ['f2'] },
+      activePartyId: 1,
     };
 
-    const res = synthesizeHeroes(state, 'main', ['f1']);
-    expect(res.ok).toBe(false);
+    expect(synthesizeHeroes(state, 'main', ['f1']).ok).toBe(false);
+    expect(synthesizeHeroes(state, 'main', ['f2']).ok).toBe(false);
   });
 
   it('applies and upgrades veteran titles when a 1★ hero promotes to 3★ and then 4★, while keeping natural 3★ names intact', () => {
@@ -126,7 +130,8 @@ describe('synthesis', () => {
       ...INITIAL_GAME_STATE,
       resources: { gold: 1000, gems: 0, pityCounter: 0 },
       activeRoster: [lowMain, f1, f2],
-      partyIds: ['low_main'],
+      parties: { 1: ['low_main'], 2: [] },
+      activePartyId: 1,
     };
 
     const res3 = synthesizeHeroes(stateTo3, 'low_main', ['f1', 'f2'], () => 0);
@@ -147,7 +152,8 @@ describe('synthesis', () => {
       ...INITIAL_GAME_STATE,
       resources: { gold: 1000, gems: 0, pityCounter: 0 },
       activeRoster: [readyFor4, f3, f4],
-      partyIds: ['low_main'],
+      parties: { 1: ['low_main'], 2: [] },
+      activePartyId: 1,
     };
 
     const res4 = synthesizeHeroes(stateTo4, 'low_main', ['f3', 'f4'], () => 0);
@@ -173,7 +179,8 @@ describe('synthesis', () => {
         ...INITIAL_GAME_STATE,
         resources: { gold: 1000, gems: 0, pityCounter: 0 },
         activeRoster: [nat3, f5, f6],
-        partyIds: ['nat3'],
+        parties: { 1: ['nat3'], 2: [] },
+        activePartyId: 1,
       },
       'nat3',
       ['f5', 'f6'],

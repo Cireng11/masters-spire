@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Castle, Coins, Flame, Gem, Skull, Volume2, VolumeX } from 'lucide-react';
+import { Castle, Coins, Flame, FlaskConical, Gem, Skull, Volume2, VolumeX } from 'lucide-react';
+import { ExpeditionEventModal } from './components/ExpeditionEventModal';
 import { VictoryModal } from './components/VictoryModal';
 import { CombatArena } from './screens/CombatArena';
 import { FallenHall } from './screens/FallenHall';
@@ -14,6 +15,7 @@ export function App() {
   const activeCombatState = useGameStore((s) => s.activeCombatState);
   const dayCount = useGameStore((s) => s.dayCount);
   const resources = useGameStore((s) => s.resources);
+  const potions = useGameStore((s) => s.potions);
   const fallenCount = useGameStore((s) => s.fallenRoster.length);
   const soundEnabled = useGameStore((s) => s.settings.soundEnabled);
   const updateSettings = useGameStore((s) => s.updateSettings);
@@ -59,6 +61,13 @@ export function App() {
             <span className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2.5 py-1 text-sky-400">
               <Gem className="h-3.5 w-3.5" />
               {resources.gems}
+            </span>
+            <span
+              className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2.5 py-1 text-[#22C55E]"
+              title="Stok Potion Combat"
+            >
+              <FlaskConical className="h-3.5 w-3.5" />
+              {potions}
             </span>
             <button
               type="button"
@@ -134,6 +143,7 @@ export function App() {
       </main>
 
       <VictoryModal open={victoryModalOpen} onClose={() => setVictoryModalOpen(false)} />
+      <ExpeditionEventModal />
     </div>
   );
 }

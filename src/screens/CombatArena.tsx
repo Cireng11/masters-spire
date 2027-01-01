@@ -23,6 +23,7 @@ import {
 } from '../data/equipment';
 import { EXPEDITION_BY_ID } from '../data/expeditions';
 import { FLOOR_BY_NUMBER } from '../data/floors';
+import { getGuardDefBonusPct } from '../engine/combatEngine';
 import { resolveDialogue, type ResolvedDialogue } from '../engine/dialogueEngine';
 import { computeRunRank, floorExpPerHero } from '../engine/stats';
 import { useGameStore } from '../store/useGameStore';
@@ -87,6 +88,7 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
   const combat = useGameStore((s) => s.activeCombatState);
   const dayCount = useGameStore((s) => s.dayCount);
   const activeRoster = useGameStore((s) => s.activeRoster);
+  const potions = useGameStore((s) => s.potions);
   const settings = useGameStore((s) => s.settings);
   const stepCombatAction = useGameStore((s) => s.stepCombatAction);
   const executeMasterCommand = useGameStore((s) => s.executeMasterCommand);
@@ -399,20 +401,27 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
 
   // End-of-combat reward preview
   const isVictory = combat.status === 'VICTORY';
-  const rewardGold = isVictory
-    ? expeditionZone
-      ? expeditionZone.goldReward
-      : combat.isFirstClear
-        ? floorDef.firstClearGold
-        : Math.floor(floorDef.firstClearGold * 0.3)
-    : 0;
+  const isEscaped = combat.status === 'ESCAPED';
+  const rewardGold =
+    combat.outcome?.goldGained ??
+    (isVictory
+      ? expeditionZone
+        ? expeditionZone.goldReward
+        : combat.isFirstClear
+          ? floorDef.firstClearGold
+          : Math.floor(floorDef.firstClearGold * 0.3)
+      : 0);
   const rewardGems =
-    !expeditionZone && isVictory && combat.isFirstClear ? floorDef.firstClearGems : 0;
-  const rewardExp = isVictory
-    ? expeditionZone
-      ? expeditionZone.expPerHero
-      : floorExpPerHero(combat.floor, combat.isFirstClear)
-    : 0;
+    combat.outcome?.gemsGained ??
+    (!expeditionZone && isVictory && combat.isFirstClear ? floorDef.firstClearGems : 0);
+  const rewardExp =
+    combat.outcome?.expPerHero ??
+    (isVictory
+      ? expeditionZone
+        ? expeditionZone.expPerHero
+        : floorExpPerHero(combat.floor, combat.isFirstClear)
+      : 0);
+  const rewardPotions = combat.outcome?.potionsGained ?? 0;
   const fallenAllies = allies.filter((u) => !u.alive);
   const droppedEquipment = combat.outcome?.droppedEquipment ?? null;
   const equipmentFates = combat.outcome?.equipmentFates ?? [];
@@ -421,9 +430,20 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
 
   const canFocus = isOngoing && combat.cp >= 1 && cdLeft === 0 && aliveEnemies.length > 0;
   const canDefend = isOngoing && combat.cp >= 1 && cdLeft === 0;
-  const canPotion = isOngoing && combat.cp >= 2 && cdLeft === 0 && aliveAllies.length > 0;
+  const canPotion =
+    isOngoing && combat.cp >= 2 && cdLeft === 0 && aliveAllies.length > 0 && potions > 0;
   const chargingBoss = aliveEnemies.find((e) => e.isCharging);
   const highlightDefend = Boolean(isOngoing && chargingBoss && combat.defendActionsLeft === 0);
+  const guardStacks = combat.guardFatigueStacks ?? 0;
+  const nextGuardBonusPct = getGuardDefBonusPct(guardStacks);
+  const guardButtonLabel =
+    guardStacks === 0
+      ? `Bertahan (+${nextGuardBonusPct}%)`
+      : guardStacks === 1
+        ? `Bertahan (+${nextGuardBonusPct}% • Lelah I)`
+        : guardStacks === 2
+          ? `Bertahan (+${nextGuardBonusPct}% • Lelah II)`
+          : `Bertahan (+${nextGuardBonusPct}% • Kelelahan)`;
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#0B0F19] text-slate-100">
@@ -582,6 +602,11 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
               const isBoss = enemy.role === 'BOSS';
               const isCharging = enemy.alive && Boolean(enemy.isCharging);
               const exposedLeft = enemy.alive ? (enemy.exposedActionsLeft ?? 0) : 0;
+              const fleeLimit = enemy.alive ? enemy.fleeAfterAllyActions : undefined;
+              const fleeActionsLeft =
+                typeof fleeLimit === 'number'
+                  ? Math.max(0, fleeLimit - combat.allyActionCount)
+                  : null;
               const selectable = targetMode === 'FOCUS' && enemy.alive;
               const fx = fxMap[enemy.id];
               const unitIndicators = indicators[enemy.id];
@@ -593,7 +618,7 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                   disabled={!selectable}
                   onClick={() => selectable && runCommand({ type: 'FOCUS', targetId: enemy.id })}
                   className={`relative min-w-0 rounded border p-1.5 text-left transition lg:p-2 ${
-                    isBoss ? 'col-span-2 lg:col-span-1' : ''
+                    isBoss || fleeActionsLeft !== null ? 'col-span-2 lg:col-span-1' : ''
                   } ${
                     !enemy.alive
                       ? 'border-slate-800 bg-[#0B0F19]/60 opacity-45'
@@ -658,6 +683,11 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                               : enemy.role}
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
+                          {fleeActionsLeft !== null && (
+                            <span className="animate-pulse rounded border border-amber-300 bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-amber-200">
+                              ⏳ Kabur dalam {fleeActionsLeft} aksi!
+                            </span>
+                          )}
                           {isCharging && (
                             <span className="animate-pulse rounded bg-[#A61C3C] px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-white">
                               CHARGING
@@ -690,7 +720,9 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
               Active Party ({aliveAllies.length}/{allies.length})
             </span>
             {combat.defendActionsLeft > 0 && (
-              <span className="text-[#22C55E]">DEF +40%: {combat.defendActionsLeft} Aksi</span>
+              <span className="text-[#22C55E]">
+                DEF +{combat.activeDefendBonusPct ?? 40}%: {combat.defendActionsLeft} Aksi
+              </span>
             )}
           </div>
 
@@ -917,10 +949,11 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
             }`}
           >
             <span className="flex items-center gap-1">
-              <Shield className="h-3.5 w-3.5" /> BERTAHAN (1 CP)
+              <Shield className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{guardButtonLabel}</span>
             </span>
             <span className="text-[10px] font-normal opacity-80">
-              {highlightDefend ? 'COUNTER BOSS! • 8 Aksi' : 'DEF +40% • 8 Aksi'}
+              {highlightDefend ? '1 CP • COUNTER BOSS (Tanpa Lelah)!' : '1 CP • 8 Aksi'}
             </span>
           </button>
 
@@ -935,9 +968,11 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
             }`}
           >
             <span className="flex items-center gap-1">
-              <HeartPulse className="h-3.5 w-3.5" /> POTION (2 CP)
+              <HeartPulse className="h-3.5 w-3.5" /> Potion ({potions})
             </span>
-            <span className="text-[10px] font-normal opacity-80">Heal +35% Max HP</span>
+            <span className="text-[10px] font-normal opacity-80">
+              {potions <= 0 ? 'Stok Habis' : '2 CP • Heal +35% Max HP'}
+            </span>
           </button>
 
           <button
@@ -984,26 +1019,59 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
           <div
             className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-lg border bg-[#1B2230] p-5 shadow-2xl ${
-              isVictory ? 'border-[#22C55E]' : 'border-[#A61C3C]'
+              isVictory
+                ? combat.isHiddenBoss || combat.isGildedMimic
+                  ? 'border-amber-400 shadow-[0_0_28px_rgba(251,191,36,0.3)]'
+                  : 'border-[#22C55E]'
+                : isEscaped
+                  ? 'border-amber-500/80'
+                  : 'border-[#A61C3C]'
             }`}
           >
             <h2
               className={`text-lg font-extrabold ${
-                isVictory ? 'text-[#22C55E]' : 'text-[#A61C3C]'
+                isVictory
+                  ? combat.isHiddenBoss || combat.isGildedMimic
+                    ? 'text-amber-300'
+                    : 'text-[#22C55E]'
+                  : isEscaped
+                    ? 'text-amber-300'
+                    : 'text-[#A61C3C]'
               }`}
             >
               {combat.status === 'VICTORY'
-                ? expeditionZone
-                  ? `${expeditionZone.name.toUpperCase()} BERSIH!`
-                  : `LANTAI ${combat.floor} TAKLUK!`
-                : combat.status === 'RETREATED'
-                  ? 'EKSPEDISI MUNDUR'
-                  : 'PARTY TUMBANG'}
+                ? combat.isHiddenBoss
+                  ? '👑 RIFT SOVEREIGN TAKLUK!'
+                  : combat.isGildedMimic
+                    ? '💰 GILDED MIMIC DIKALAHKAN!'
+                    : expeditionZone
+                      ? `${expeditionZone.name.toUpperCase()} BERSIH!`
+                      : `LANTAI ${combat.floor} TAKLUK!`
+                : combat.status === 'ESCAPED'
+                  ? '💰 GILDED MIMIC MELARIKAN DIRI!'
+                  : combat.status === 'RETREATED'
+                    ? 'EKSPEDISI MUNDUR'
+                    : 'PARTY TUMBANG'}
             </h2>
             <p className="mt-1 text-xs text-slate-400">
               {expeditionZone ? `Reruntuhan Luar • ${expeditionZone.code}` : floorDef?.area} • Total{' '}
               {combat.allyActionCount} Aksi Sekutu
             </p>
+
+            {isEscaped && (
+              <div className="mt-3 space-y-1.5 rounded border border-amber-500/40 bg-[#0B0F19] p-3 text-xs">
+                <p className="text-slate-300">
+                  Gilded Mimic berhasil kabur setelah 10 aksi sekutu tanpa meninggalkan loot. Party
+                  selamat dan memperoleh sedikit EXP.
+                </p>
+                {rewardExp > 0 && (
+                  <div className="flex justify-between pt-1">
+                    <span className="text-slate-400">EXP per Hero Selamat</span>
+                    <span className="font-bold text-[#22C55E]">+{rewardExp} EXP</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {isVictory && (
               <div className="mt-3 space-y-1.5 rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
@@ -1011,7 +1079,7 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                   <span className="text-slate-400">Gold</span>
                   <span className="font-bold text-[#C59B27]">+{rewardGold} G</span>
                 </div>
-                {!expeditionZone && (
+                {(!expeditionZone || rewardGems > 0) && (
                   <div className="flex justify-between">
                     <span className="text-slate-400">Gems</span>
                     <span className="font-bold text-sky-400">+{rewardGems} Gem</span>
@@ -1021,6 +1089,12 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                   <span className="text-slate-400">EXP per Hero Selamat</span>
                   <span className="font-bold text-[#22C55E]">+{rewardExp} EXP</span>
                 </div>
+                {rewardPotions > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Potion Suplai</span>
+                    <span className="font-bold text-emerald-300">+{rewardPotions} Potion</span>
+                  </div>
+                )}
                 {!expeditionZone && combat.isFirstClear && combat.floor === 5 && (
                   <div className="rounded bg-[#22C55E]/15 px-2 py-1 font-bold text-[#22C55E]">
                     Bonus Boss F5: Mendapat 1× Dorm Free Voucher!
@@ -1038,10 +1112,18 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
             {expeditionZone && isVictory && (
               <div className="mt-3">
                 {droppedEquipment ? (
-                  <div className="rounded border border-amber-400/70 bg-amber-500/10 p-3 text-xs">
+                  <div
+                    className={`rounded border p-3 text-xs ${
+                      droppedEquipment.tier === 4
+                        ? 'border-amber-300 bg-gradient-to-br from-amber-500/25 via-yellow-500/15 to-amber-600/20 shadow-[0_0_18px_rgba(251,191,36,0.35)]'
+                        : 'border-amber-400/70 bg-amber-500/10'
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-extrabold text-amber-300">
-                        LOOT EQUIPMENT DITEMUKAN!
+                        {droppedEquipment.tier === 4
+                          ? '👑 TIER 4 RELIC DITEMUKAN!'
+                          : 'LOOT EQUIPMENT DITEMUKAN!'}
                       </span>
                       <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
                         {EQUIPMENT_TIER_LABEL[droppedEquipment.tier]}

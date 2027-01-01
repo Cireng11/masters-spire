@@ -1,9 +1,13 @@
 export type Role = 'TANK' | 'WARRIOR' | 'RANGER' | 'MAGE' | 'HEALER';
 export type Rarity = 1 | 2 | 3 | 4;
 export type Gender = 'M' | 'F';
+export type PartyId = 1 | 2;
+export type Parties = { 1: string[]; 2: string[] };
+
+export const INITIAL_POTIONS = 3;
 
 export type EquipmentSlot = 'WEAPON' | 'ARMOR';
-export type EquipmentTier = 1 | 2 | 3;
+export type EquipmentTier = 1 | 2 | 3 | 4;
 export type EquipmentEffect =
   | 'NONE'
   | 'ARMOR_PIERCE_25'
@@ -23,6 +27,7 @@ export interface EquipmentItem {
   bonusSpd: number;
   effect: EquipmentEffect;
   sellGold: number;
+  isTempered?: boolean;
 }
 
 export interface HeroEquipment {
@@ -40,6 +45,52 @@ export interface EquipmentFate {
 export interface CombatOutcomeSnapshot {
   droppedEquipment: EquipmentItem | null;
   equipmentFates: EquipmentFate[];
+  goldGained?: number;
+  gemsGained?: number;
+  expPerHero?: number;
+  potionsGained?: number;
+  mimicEscaped?: boolean;
+}
+
+export type ExpeditionEventId =
+  | 'LOCKED_CHEST'
+  | 'SHADOW_MERCHANT'
+  | 'ABANDONED_CAMP'
+  | 'BLOOD_ALTAR'
+  | 'FALLEN_ADVENTURER'
+  | 'TOXIC_COLLAPSE'
+  | 'HIDDEN_RIFT_SOVEREIGN'
+  | 'HIDDEN_WANDERING_FORGEMASTER';
+
+export interface ExpeditionEventOutcome {
+  choice: 'A' | 'B';
+  title: string;
+  description: string;
+  goldDelta?: number;
+  gemsDelta?: number;
+  potionsDelta?: number;
+  expPerHero?: number;
+  moraleDelta?: number;
+  hpSummary?: string;
+  droppedEquipment?: EquipmentItem | null;
+  temperedSummary?: {
+    beforeName: string;
+    afterItem: EquipmentItem;
+    ownerName: string;
+  } | null;
+}
+
+export interface ActiveExpeditionEvent {
+  id: string;
+  zoneId: string;
+  eventId: ExpeditionEventId;
+  isAnomaly: boolean;
+  title: string;
+  description: string;
+  portraitSlug?: string;
+  initialEffectApplied?: boolean;
+  initialEffectSummary?: string;
+  outcome?: ExpeditionEventOutcome | null;
 }
 
 // Mutually exclusive trait pairs enforced in gachaEngine.ts (also forbid duplicate trait1 === trait2)
@@ -131,6 +182,8 @@ export interface CombatUnitSnapshot {
   equipmentEffects?: EquipmentEffect[];
   isCharging?: boolean;
   exposedActionsLeft?: number;
+  fleeAfterAllyActions?: number;
+  isHiddenBoss?: boolean;
 }
 
 export interface CombatLogEntry {
@@ -150,10 +203,16 @@ export interface ActiveCombatState {
   focusTargetEnemyId: string | null;
   focusActionsLeft: number;
   defendActionsLeft: number;
+  guardFatigueStacks: number;
+  activeDefendBonusPct?: number;
   units: CombatUnitSnapshot[];
   logs: CombatLogEntry[];
-  status?: 'ONGOING' | 'VICTORY' | 'DEFEAT' | 'RETREATED';
+  status?: 'ONGOING' | 'VICTORY' | 'DEFEAT' | 'RETREATED' | 'ESCAPED';
   outcome?: CombatOutcomeSnapshot;
+  fleeAfterAllyActions?: number;
+  isHiddenBoss?: boolean;
+  isGildedMimic?: boolean;
+  dropBonus?: number;
 }
 
 export interface GameState {
@@ -164,10 +223,13 @@ export interface GameState {
   highestFloorCleared: number;
   dormFreeVoucher: boolean;
   activeRoster: Hero[];
-  partyIds: string[];
+  parties: Parties;
+  activePartyId: PartyId;
+  potions: number;
   fallenRoster: Hero[];
   inventory?: EquipmentItem[];
   activeCombatState: ActiveCombatState | null;
+  activeExpeditionEvent?: ActiveExpeditionEvent | null;
   proceduralTraits?: Record<string, TraitDefinition>; // Backlog v1.1 save-safe map
   settings: { combatSpeed: 1 | 2; soundEnabled: boolean };
 }
@@ -180,13 +242,24 @@ export const INITIAL_GAME_STATE: GameState = {
   highestFloorCleared: 0,
   dormFreeVoucher: false,
   activeRoster: [],
-  partyIds: [],
+  parties: { 1: [], 2: [] },
+  activePartyId: 1,
+  potions: INITIAL_POTIONS,
   fallenRoster: [],
   inventory: [],
   activeCombatState: null,
+  activeExpeditionEvent: null,
   proceduralTraits: {},
   settings: { combatSpeed: 1, soundEnabled: true },
 };
+
+export function getActivePartyIds(state: Pick<GameState, 'parties' | 'activePartyId'>): string[] {
+  return state.parties[state.activePartyId] ?? [];
+}
+
+export function getAllPartyHeroIds(parties: Parties): Set<string> {
+  return new Set([...parties[1], ...parties[2]]);
+}
 
 export type DialogueTrigger =
   | 'ON_ENTER_FLOOR'

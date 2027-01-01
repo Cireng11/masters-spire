@@ -5,6 +5,7 @@ import {
   Download,
   Dumbbell,
   Flame,
+  FlaskConical,
   Lock,
   RotateCcw,
   ShieldAlert,
@@ -12,16 +13,32 @@ import {
   Swords,
   Trophy,
   Upload,
+  Users,
 } from 'lucide-react';
 import { HeroCard, rarityColor, rarityStars } from '../components/HeroCard';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { EXPEDITION_ZONES } from '../data/expeditions';
 import { FLOORS } from '../data/floors';
-import { MAX_LEVEL, canUseDorm, floorExpPerHero, getDormCost } from '../engine/stats';
-import { useGameStore } from '../store/useGameStore';
-import type { Hero } from '../types';
+import {
+  MAX_LEVEL,
+  canUseDorm,
+  computeHeroStats,
+  floorExpPerHero,
+  getDormCost,
+} from '../engine/stats';
+import { POTION_SHOP_COST, useGameStore } from '../store/useGameStore';
+import type { Hero, PartyId } from '../types';
 import { soundManager } from '../utils/soundManager';
+
+function computePartyPower(heroes: Hero[]): number {
+  return heroes.reduce((total, hero) => {
+    const arch = ARCHETYPE_BY_ID[hero.archetypeId];
+    if (!arch) return total;
+    const stats = computeHeroStats(hero, arch);
+    return total + Math.round(stats.maxHp * 0.25 + stats.atk * 3 + stats.def * 2 + stats.spd * 4);
+  }, 0);
+}
 
 interface LobbyProps {
   onNavigate: (tab: 'lobby' | 'roster' | 'fallen') => void;
@@ -33,11 +50,15 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
   const highestFloorCleared = useGameStore((s) => s.highestFloorCleared);
   const dormFreeVoucher = useGameStore((s) => s.dormFreeVoucher);
   const activeRoster = useGameStore((s) => s.activeRoster);
-  const partyIds = useGameStore((s) => s.partyIds);
+  const parties = useGameStore((s) => s.parties);
+  const activePartyId = useGameStore((s) => s.activePartyId);
+  const potions = useGameStore((s) => s.potions);
+  const setActivePartyId = useGameStore((s) => s.setActivePartyId);
   const summon = useGameStore((s) => s.summon);
   const emergencyRecruit = useGameStore((s) => s.emergencyRecruit);
   const trainHero = useGameStore((s) => s.trainHero);
   const restAtDorm = useGameStore((s) => s.restAtDorm);
+  const buyPotion = useGameStore((s) => s.buyPotion);
   const startFloor = useGameStore((s) => s.startFloor);
   const startExpedition = useGameStore((s) => s.startExpedition);
   const exportSave = useGameStore((s) => s.exportSave);
@@ -57,13 +78,24 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
     () => activeRoster.filter((h) => h.status === 'ALIVE'),
     [activeRoster],
   );
-  const partyHeroes = useMemo(
+  const party1Heroes = useMemo(
     () =>
-      partyIds
+      parties[1]
         .map((id) => aliveRoster.find((h) => h.id === id))
         .filter((h): h is Hero => Boolean(h)),
-    [partyIds, aliveRoster],
+    [parties, aliveRoster],
   );
+  const party2Heroes = useMemo(
+    () =>
+      parties[2]
+        .map((id) => aliveRoster.find((h) => h.id === id))
+        .filter((h): h is Hero => Boolean(h)),
+    [parties, aliveRoster],
+  );
+  const partyHeroes = activePartyId === 1 ? party1Heroes : party2Heroes;
+  const party1Power = useMemo(() => computePartyPower(party1Heroes), [party1Heroes]);
+  const party2Power = useMemo(() => computePartyPower(party2Heroes), [party2Heroes]);
+  const activePartyPower = activePartyId === 1 ? party1Power : party2Power;
 
   const trainableHeroes = aliveRoster.filter((h) => h.level < MAX_LEVEL[h.rarity]);
   const activeTrainId = trainableHeroes.some((h) => h.id === trainHeroId)
@@ -136,6 +168,16 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
         ? 'Dorm Voucher digunakan! Semua hero pulih 100% HP & +20 Morale.'
         : `Semua hero pulih 100% HP & +20 Morale (-${res.goldCost} Gold).`,
     );
+  };
+
+  const handleBuyPotion = () => {
+    const res = buyPotion();
+    if (!res.ok) {
+      flash(res.reason, 'err');
+      return;
+    }
+    soundManager.play('click');
+    flash(`Membeli +1 Potion (-${res.goldCost} Gold). Total stok: ${res.potions} Potion.`);
   };
 
   const handleStartFloor = () => {
@@ -271,6 +313,55 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                 <span className="text-xs text-slate-400">
                   Tertinggi: F{highestFloorCleared}/10
                 </span>
+              </div>
+            </div>
+
+            {/* Dual Party Selector for Tower & Outer Ruins */}
+            <div className="mb-3 rounded-lg border border-slate-700/80 bg-[#0B0F19] p-2.5">
+              <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1.5 font-bold uppercase tracking-wide text-slate-300">
+                  <Users className="h-3.5 w-3.5 text-[#C59B27]" />
+                  Pilih Party Ekspedisi
+                </span>
+                <span className="text-slate-400">
+                  Aktif: <span className="font-bold text-[#C59B27]">Party {activePartyId}</span>
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {([1, 2] as PartyId[]).map((pid) => {
+                  const members = pid === 1 ? party1Heroes : party2Heroes;
+                  const power = pid === 1 ? party1Power : party2Power;
+                  const selected = activePartyId === pid;
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => {
+                        soundManager.play('click');
+                        setActivePartyId(pid);
+                      }}
+                      className={`flex min-h-[42px] flex-col items-start justify-center rounded border px-3 py-1.5 text-left transition ${
+                        selected
+                          ? 'border-[#C59B27] bg-[#C59B27]/15 text-amber-100 ring-1 ring-[#C59B27]/70'
+                          : 'border-slate-700 bg-[#1B2230] text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1 text-xs font-bold">
+                        <span>Party {pid}</span>
+                        <span
+                          className={
+                            members.length === 0 ? 'text-rose-400' : 'text-[#22C55E]'
+                          }
+                        >
+                          {members.length}/4
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {members.length === 0 ? 'Kosong (tidak bisa berangkat)' : `PWR ${power}`}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -411,13 +502,19 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
               </>
             ) : (
               <div className="space-y-2.5">
-                <p className="text-xs text-slate-400">
-                  Berburu Equipment &amp; grind EXP di luar Menara (+1 Hari). Permadeath &amp; risiko
-                  30% equipment hancur saat hero gugur tetap berlaku!
-                </p>
+                <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs">
+                  <div className="font-bold text-amber-200">
+                    38% Combat • 54% Event Random • 8% Anomali Langka
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-300">
+                    Berburu Equipment, Gems &amp; EXP di luar Menara (+1 Hari). Permadeath &amp;
+                    risiko 30% equipment hancur saat hero gugur tetap berlaku!
+                  </p>
+                </div>
                 {EXPEDITION_ZONES.map((zone) => {
                   const unlocked = highestFloorCleared >= zone.unlockFloor;
                   const dropPct = Math.round(zone.dropChance * 100);
+                  const gemPct = Math.round(zone.gemDropChance * 100);
                   const tierBadgeColor =
                     zone.dropTier === 3
                       ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
@@ -467,10 +564,8 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2 text-xs">
                         <div className="flex flex-wrap gap-3">
                           <span className="text-[#C59B27]">+{zone.goldReward} Gold</span>
+                          <span className="text-sky-400">{gemPct}% Gem</span>
                           <span className="text-[#22C55E]">+{zone.expPerHero} EXP/Hero</span>
-                          <span className="text-slate-400">
-                            ({100 - dropPct}% tanpa equipment)
-                          </span>
                         </div>
                         {unlocked ? (
                           <button
@@ -498,21 +593,26 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
           <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-sm font-bold uppercase tracking-wide text-slate-200">
-                Active Party ({partyHeroes.length}/4)
+                Party {activePartyId} ({partyHeroes.length}/4)
+                {partyHeroes.length > 0 && (
+                  <span className="ml-2 text-xs font-semibold text-[#C59B27]">
+                    • PWR {activePartyPower}
+                  </span>
+                )}
               </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('roster')}
                 className="text-xs font-semibold text-[#C59B27] hover:underline"
               >
-                Atur Party & Synthesis →
+                Atur Party &amp; Synthesis →
               </button>
             </div>
 
             {partyHeroes.length === 0 ? (
               <div className="rounded border border-dashed border-slate-700 bg-[#0B0F19] p-4 text-center text-xs text-slate-400">
-                Belum ada hero di Active Party. Summon hero di kanan lalu pilih hingga 4 hero di
-                menu Roster.
+                Party {activePartyId} masih kosong. Pilih hero dari Cadangan di menu Roster atau
+                ganti ke Party {activePartyId === 1 ? 2 : 1}.
               </div>
             ) : (
               <div className="grid gap-2.5 sm:grid-cols-2">
@@ -646,6 +746,31 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                   ? 'Istirahat Gratis (Gunakan Voucher)'
                   : `Istirahat Semua Hero (${dormCost} Gold)`
                 : 'Semua Hero Sudah 100% HP & Morale'}
+            </button>
+          </div>
+
+          {/* 3.5. Toko Suplai (Potion) */}
+          <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-emerald-300">
+                <FlaskConical className="h-4 w-4 text-[#22C55E]" />
+                Toko Suplai
+              </h2>
+              <span className="rounded bg-[#0B0F19] px-2 py-0.5 text-xs font-bold text-[#22C55E]">
+                Stok: {potions} Potion
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              Potion dikonsumsi saat menggunakan perintah Heal (+35% Max HP) di dalam Combat (+0
+              Hari).
+            </p>
+            <button
+              type="button"
+              disabled={resources.gold < POTION_SHOP_COST}
+              onClick={handleBuyPotion}
+              className="mt-3 min-h-[44px] w-full rounded border border-[#22C55E]/70 bg-[#22C55E]/15 px-3 py-2 text-xs font-bold text-[#22C55E] transition hover:bg-[#22C55E]/25 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Beli Potion ({POTION_SHOP_COST} Gold) → +1 Potion
             </button>
           </div>
 

@@ -1,5 +1,5 @@
 import { ARCHETYPE_BY_ID } from '../src/data/archetypes';
-import { EXPEDITION_BY_ID, rollExpeditionDrop } from '../src/data/expeditions';
+import { EXPEDITION_BY_ID, rollExpeditionDrop, rollExpeditionPotions } from '../src/data/expeditions';
 import { FLOOR_BY_NUMBER } from '../src/data/floors';
 import {
   initCombatState,
@@ -29,10 +29,13 @@ import {
 import { synthesizeHeroes } from '../src/engine/synthesis';
 import {
   INITIAL_GAME_STATE,
+  INITIAL_POTIONS,
+  getActivePartyIds,
   type ActiveCombatState,
   type EquipmentItem,
   type GameState,
   type Hero,
+  type Parties,
 } from '../src/types';
 
 const TOTAL_RUNS = 500;
@@ -54,7 +57,9 @@ function createInitialState(): GameState {
     ...INITIAL_GAME_STATE,
     resources: { ...INITIAL_GAME_STATE.resources },
     activeRoster: [],
-    partyIds: [],
+    parties: { 1: [], 2: [] },
+    activePartyId: 1,
+    potions: INITIAL_POTIONS,
     fallenRoster: [],
     inventory: [],
     activeCombatState: null,
@@ -112,7 +117,7 @@ function selectBestParty(roster: Hero[]): string[] {
 
 function getPartyHeroes(state: GameState): Hero[] {
   const byId = new Map(state.activeRoster.map((h) => [h.id, h]));
-  return state.partyIds
+  return getActivePartyIds(state)
     .map((id) => byId.get(id))
     .filter((h): h is Hero => Boolean(h && h.status === 'ALIVE'));
 }
@@ -136,7 +141,7 @@ function equipmentScoreForHero(item: EquipmentItem, role: Hero['role']): number 
 }
 
 function equipBestGear(state: GameState): GameState {
-  const partySet = new Set(state.partyIds);
+  const partySet = new Set(getActivePartyIds(state));
   const weapons: EquipmentItem[] = [];
   const armors: EquipmentItem[] = [];
 
@@ -288,7 +293,7 @@ function tryPromoteOrSynthesize(
   const party = getPartyHeroes(state);
   if (party.length === 0) return { state, didSynth: false };
 
-  const partySet = new Set(state.partyIds);
+  const partySet = new Set(getActivePartyIds(state));
   const fodders = state.activeRoster
     .filter((h) => h.status === 'ALIVE' && !partySet.has(h.id))
     .sort((a, b) => a.rarity - b.rarity || a.level - b.level);
@@ -349,8 +354,9 @@ function executeCombatLoop(
   initialCombat: ActiveCombatState,
   state: GameState,
   rng: () => number,
-): ActiveCombatState {
+): { combat: ActiveCombatState; potionsLeft: number } {
   let combat = initialCombat;
+  let potionsLeft = state.potions;
   let steps = 0;
 
   while (combat.status === 'ONGOING' && steps < MAX_COMBAT_STEPS) {
@@ -389,9 +395,9 @@ function executeCombatLoop(
         }
       }
 
-      // Priority 2: Lempar Potion if any living hero < 40% HP and CP >= 2
+      // Priority 2: Lempar Potion if any living hero < 40% HP, CP >= 2, and potionsLeft > 0
       // During boss fights, conserve 1 CP unless CP === 3 or hero is critically low (<30%)
-      if (!commandIssued && combat.cp >= 2) {
+      if (!commandIssued && combat.cp >= 2 && potionsLeft > 0) {
         const hpThreshold = isBossFight && combat.cp < 3 ? 0.3 : 0.4;
         const criticalAlly = [...livingAllies]
           .filter((a) => a.currentHp / a.maxHp < hpThreshold)
@@ -405,6 +411,7 @@ function executeCombatLoop(
           );
           if (cmd.ok) {
             combat = cmd.state;
+            potionsLeft -= 1;
             commandIssued = true;
           }
         }
@@ -435,7 +442,7 @@ function executeCombatLoop(
     }
   }
 
-  return combat;
+  return { combat, potionsLeft };
 }
 
 function resolveCombatIntoState(
@@ -532,11 +539,13 @@ function resolveCombatIntoState(
 
   // Expedition loot roll
   let droppedItem: EquipmentItem | null = null;
+  let potionsGained = 0;
   if (expeditionZone && isVictory) {
     droppedItem = rollExpeditionDrop(expeditionZone, rng);
     if (droppedItem) {
       counters.equipmentDropped += 1;
     }
+    potionsGained = rollExpeditionPotions(rng);
   }
 
   const nextInventory: EquipmentItem[] = [
@@ -546,7 +555,10 @@ function resolveCombatIntoState(
   ];
 
   const fallenIdSet = new Set(newlyFallen.map((h) => h.id));
-  const nextPartyIds = state.partyIds.filter((id) => !fallenIdSet.has(id));
+  const nextParties: Parties = {
+    1: state.parties[1].filter((id) => !fallenIdSet.has(id)),
+    2: state.parties[2].filter((id) => !fallenIdSet.has(id)),
+  };
   const nextHighestFloor =
     !expeditionZone && isVictory
       ? Math.max(state.highestFloorCleared, combat.floor)
@@ -562,10 +574,11 @@ function resolveCombatIntoState(
       gold: state.resources.gold + goldGained,
       gems: state.resources.gems + gemsGained,
     },
+    potions: state.potions + potionsGained,
     highestFloorCleared: nextHighestFloor,
     dormFreeVoucher: state.dormFreeVoucher || voucherGranted,
     activeRoster: nextActiveRoster,
-    partyIds: nextPartyIds,
+    parties: nextParties,
     fallenRoster: [...state.fallenRoster, ...newlyFallen],
     inventory: nextInventory,
     activeCombatState: null,
@@ -584,8 +597,14 @@ function runCombatFloor(
 
   const isFirstClear = floor > state.highestFloorCleared;
   const initialCombat = initCombatState(floor, party, isFirstClear);
-  const finished = executeCombatLoop(initialCombat, state, rng);
-  return resolveCombatIntoState(state, finished, rng, deathsByFloor, counters);
+  const { combat: finished, potionsLeft } = executeCombatLoop(initialCombat, state, rng);
+  return resolveCombatIntoState(
+    { ...state, potions: potionsLeft },
+    finished,
+    rng,
+    deathsByFloor,
+    counters,
+  );
 }
 
 function runExpeditionZone(
@@ -600,8 +619,14 @@ function runExpeditionZone(
 
   counters.expeditionRuns += 1;
   const initialCombat = initExpeditionCombatState(zoneId, party);
-  const finished = executeCombatLoop(initialCombat, state, rng);
-  return resolveCombatIntoState(state, finished, rng, deathsByFloor, counters);
+  const { combat: finished, potionsLeft } = executeCombatLoop(initialCombat, state, rng);
+  return resolveCombatIntoState(
+    { ...state, potions: potionsLeft },
+    finished,
+    rng,
+    deathsByFloor,
+    counters,
+  );
 }
 
 function countPartyGear(party: Hero[], minTier: 1 | 2 | 3): number {
@@ -649,7 +674,7 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
             continue;
           }
         } else {
-          state = { ...state, partyIds: selectBestParty(state.activeRoster) };
+          state = { ...state, parties: { 1: selectBestParty(state.activeRoster), 2: [] }, activePartyId: 1 };
           const synth = tryPromoteOrSynthesize(state, false, true);
           if (synth.didSynth) {
             state = synth.state;
@@ -681,7 +706,7 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
     if (state.activeRoster.length === 0) break;
 
     // 2. Assemble best 4-hero party & equip best gear from inventory
-    state = { ...state, partyIds: selectBestParty(state.activeRoster) };
+    state = { ...state, parties: { 1: selectBestParty(state.activeRoster), 2: [] }, activePartyId: 1 };
     state = equipBestGear(state);
 
     // 3. Dorm check (if any party hero injured or avg party morale < 65)
@@ -713,7 +738,7 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
       const synth = tryPromoteOrSynthesize(state, avgLv < targetLevel, false);
       if (!synth.didSynth) break;
       state = synth.state;
-      state = { ...state, partyIds: selectBestParty(state.activeRoster) };
+      state = { ...state, parties: { 1: selectBestParty(state.activeRoster), 2: [] }, activePartyId: 1 };
       state = equipBestGear(state);
     }
 

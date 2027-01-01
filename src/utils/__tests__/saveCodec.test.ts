@@ -43,7 +43,7 @@ describe('saveCodec backward compatibility & gender validation', () => {
       deathInfo: { floor: 4, killedBy: 'Goblin Shaman', day: 6 },
     };
 
-    const legacyState: GameState = {
+    const legacyState = {
       ...INITIAL_GAME_STATE,
       activeRoster: [legacyHero],
       partyIds: [legacyHero.id],
@@ -103,7 +103,8 @@ describe('saveCodec backward compatibility & gender validation', () => {
     const state: GameState = {
       ...INITIAL_GAME_STATE,
       activeRoster: [heroM, heroF],
-      partyIds: ['hero_m', 'hero_f'],
+      parties: { 1: ['hero_m', 'hero_f'], 2: [] },
+      activePartyId: 1,
     };
 
     const encoded = encodeSave(state);
@@ -161,6 +162,10 @@ describe('saveCodec backward compatibility & gender validation', () => {
     if (!legacyDecoded.ok) return;
     expect(legacyDecoded.state.inventory).toEqual([]);
     expect(legacyDecoded.state.activeRoster[0].equipment).toBeUndefined();
+    // v1.2 migration: legacy partyIds -> parties[1], parties[2] = [], activePartyId = 1, potions = 3
+    expect(legacyDecoded.state.parties).toEqual({ 1: ['old_hero'], 2: [] });
+    expect(legacyDecoded.state.activePartyId).toBe(1);
+    expect(legacyDecoded.state.potions).toBe(3);
 
     // Round-trip save containing hero equipment and inventory
     const weapon = createEquipmentInstance('abyssal_reaver', () => 0.1);

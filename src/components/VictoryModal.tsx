@@ -3,7 +3,7 @@ import { Check, Copy, Crown, Play, RotateCcw, Skull, Swords, Calendar, X } from 
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { computeRunRank, type RunRank } from '../engine/stats';
 import { useGameStore } from '../store/useGameStore';
-import type { Hero } from '../types';
+import { getActivePartyIds, type Hero } from '../types';
 import { soundManager } from '../utils/soundManager';
 import { rarityColor, rarityStars } from './HeroCard';
 import { HeroPortrait } from './HeroPortrait';
@@ -65,7 +65,8 @@ const RANK_STYLE: Record<
 export function VictoryModal({ open, onClose }: VictoryModalProps) {
   const dayCount = useGameStore((s) => s.dayCount);
   const activeRoster = useGameStore((s) => s.activeRoster);
-  const partyIds = useGameStore((s) => s.partyIds);
+  const parties = useGameStore((s) => s.parties);
+  const activePartyId = useGameStore((s) => s.activePartyId);
   const fallenRoster = useGameStore((s) => s.fallenRoster);
   const resetGame = useGameStore((s) => s.resetGame);
 
@@ -90,13 +91,14 @@ export function VictoryModal({ open, onClose }: VictoryModalProps) {
 
   const champions = useMemo(() => {
     const alive = activeRoster.filter((h) => h.status === 'ALIVE');
-    const partyChampions = partyIds
+    const activeIds = getActivePartyIds({ parties, activePartyId });
+    const partyChampions = activeIds
       .map((id) => alive.find((h) => h.id === id))
       .filter((h): h is Hero => Boolean(h));
 
     if (partyChampions.length > 0) return partyChampions.slice(0, 4);
     return [...alive].sort((a, b) => b.level - a.level || b.rarity - a.rarity).slice(0, 4);
-  }, [activeRoster, partyIds]);
+  }, [activeRoster, parties, activePartyId]);
 
   if (!open) return null;
 

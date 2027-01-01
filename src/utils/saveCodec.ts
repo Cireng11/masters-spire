@@ -1,12 +1,17 @@
 import { z } from 'zod';
-import type { GameState } from '../types';
+import { INITIAL_POTIONS, type GameState, type Parties, type PartyId } from '../types';
 
 const RoleSchema = z.enum(['TANK', 'WARRIOR', 'RANGER', 'MAGE', 'HEALER']);
 const EnemyClassSchema = z.enum(['MELEE', 'RANGED', 'BOSS']);
 const RaritySchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
 
 const EquipmentSlotSchema = z.enum(['WEAPON', 'ARMOR']);
-const EquipmentTierSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+const EquipmentTierSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+]);
 const EquipmentEffectSchema = z.enum([
   'NONE',
   'ARMOR_PIERCE_25',
@@ -27,6 +32,7 @@ const EquipmentItemSchema = z.object({
   bonusSpd: z.number().int().min(0),
   effect: EquipmentEffectSchema,
   sellGold: z.number().int().min(0),
+  isTempered: z.boolean().optional(),
 });
 
 const HeroEquipmentSchema = z.object({
@@ -44,6 +50,56 @@ const EquipmentFateSchema = z.object({
 const CombatOutcomeSnapshotSchema = z.object({
   droppedEquipment: EquipmentItemSchema.nullable(),
   equipmentFates: z.array(EquipmentFateSchema),
+  goldGained: z.number().int().min(0).optional(),
+  gemsGained: z.number().int().min(0).optional(),
+  expPerHero: z.number().int().min(0).optional(),
+  potionsGained: z.number().int().min(0).optional(),
+  mimicEscaped: z.boolean().optional(),
+});
+
+const ExpeditionEventIdSchema = z.enum([
+  'LOCKED_CHEST',
+  'SHADOW_MERCHANT',
+  'ABANDONED_CAMP',
+  'BLOOD_ALTAR',
+  'FALLEN_ADVENTURER',
+  'TOXIC_COLLAPSE',
+  'HIDDEN_RIFT_SOVEREIGN',
+  'HIDDEN_WANDERING_FORGEMASTER',
+]);
+
+const ExpeditionEventOutcomeSchema = z.object({
+  choice: z.enum(['A', 'B']),
+  title: z.string().min(1),
+  description: z.string(),
+  goldDelta: z.number().int().optional(),
+  gemsDelta: z.number().int().optional(),
+  potionsDelta: z.number().int().optional(),
+  expPerHero: z.number().int().min(0).optional(),
+  moraleDelta: z.number().int().optional(),
+  hpSummary: z.string().optional(),
+  droppedEquipment: EquipmentItemSchema.nullable().optional(),
+  temperedSummary: z
+    .object({
+      beforeName: z.string().min(1),
+      afterItem: EquipmentItemSchema,
+      ownerName: z.string().min(1),
+    })
+    .nullable()
+    .optional(),
+});
+
+const ActiveExpeditionEventSchema = z.object({
+  id: z.string().min(1),
+  zoneId: z.string().min(1),
+  eventId: ExpeditionEventIdSchema,
+  isAnomaly: z.boolean(),
+  title: z.string().min(1),
+  description: z.string(),
+  portraitSlug: z.string().optional(),
+  initialEffectApplied: z.boolean().optional(),
+  initialEffectSummary: z.string().optional(),
+  outcome: ExpeditionEventOutcomeSchema.nullable().optional(),
 });
 
 const TraitModifierSchema = z.object({
@@ -122,6 +178,10 @@ const CombatUnitSnapshotSchema = z.object({
     .enum(['CRUSHING_SLAM', 'POISON', 'ENEMY_HEAL', 'AOE_2_70PCT', 'WARDEN_PHASE2_AOE'])
     .optional(),
   equipmentEffects: z.array(EquipmentEffectSchema).optional(),
+  isCharging: z.boolean().optional(),
+  exposedActionsLeft: z.number().int().min(0).optional(),
+  fleeAfterAllyActions: z.number().int().min(1).optional(),
+  isHiddenBoss: z.boolean().optional(),
 });
 
 const CombatLogEntrySchema = z.object({
@@ -141,10 +201,21 @@ const ActiveCombatStateSchema = z.object({
   focusTargetEnemyId: z.string().nullable(),
   focusActionsLeft: z.number().int().min(0),
   defendActionsLeft: z.number().int().min(0),
+  guardFatigueStacks: z.number().int().min(0).optional(),
+  activeDefendBonusPct: z.number().int().min(0).max(100).optional(),
   units: z.array(CombatUnitSnapshotSchema),
   logs: z.array(CombatLogEntrySchema),
-  status: z.enum(['ONGOING', 'VICTORY', 'DEFEAT', 'RETREATED']).optional(),
+  status: z.enum(['ONGOING', 'VICTORY', 'DEFEAT', 'RETREATED', 'ESCAPED']).optional(),
   outcome: CombatOutcomeSnapshotSchema.optional(),
+  fleeAfterAllyActions: z.number().int().min(1).optional(),
+  isHiddenBoss: z.boolean().optional(),
+  isGildedMimic: z.boolean().optional(),
+  dropBonus: z.number().finite().min(0).max(1).optional(),
+});
+
+const PartiesSchema = z.object({
+  1: z.array(z.string().min(1)).max(4),
+  2: z.array(z.string().min(1)).max(4),
 });
 
 export const GameStateSchema = z.object({
@@ -159,16 +230,40 @@ export const GameStateSchema = z.object({
   highestFloorCleared: z.number().int().min(0).max(10),
   dormFreeVoucher: z.boolean(),
   activeRoster: z.array(HeroSchema).max(20),
-  partyIds: z.array(z.string().min(1)).max(4),
+  parties: PartiesSchema.optional(),
+  activePartyId: z.union([z.literal(1), z.literal(2)]).optional(),
+  partyIds: z.array(z.string().min(1)).max(4).optional(), // Legacy save migration support
+  potions: z.number().int().min(0).optional(),
   fallenRoster: z.array(HeroSchema),
   inventory: z.array(EquipmentItemSchema).optional(),
   activeCombatState: ActiveCombatStateSchema.nullable(),
+  activeExpeditionEvent: ActiveExpeditionEventSchema.nullable().optional(),
   proceduralTraits: z.record(z.string(), TraitDefinitionSchema).optional(),
   settings: z.object({
     combatSpeed: z.union([z.literal(1), z.literal(2)]),
     soundEnabled: z.boolean(),
   }),
 });
+
+export function normalizeParties(
+  rawParties?: Partial<Record<1 | 2, string[]>> | null,
+  legacyPartyIds?: string[] | null,
+): Parties {
+  const source1 = Array.isArray(rawParties?.[1])
+    ? rawParties[1]
+    : Array.isArray(legacyPartyIds)
+      ? legacyPartyIds
+      : [];
+  const source2 = Array.isArray(rawParties?.[2]) ? rawParties[2] : [];
+
+  const p1 = Array.from(new Set(source1)).slice(0, 4);
+  const p1Set = new Set(p1);
+  const p2 = Array.from(new Set(source2))
+    .filter((id) => !p1Set.has(id))
+    .slice(0, 4);
+
+  return { 1: p1, 2: p2 };
+}
 
 export function extractGameState(state: GameState): GameState {
   return {
@@ -179,10 +274,13 @@ export function extractGameState(state: GameState): GameState {
     highestFloorCleared: state.highestFloorCleared,
     dormFreeVoucher: state.dormFreeVoucher,
     activeRoster: state.activeRoster,
-    partyIds: state.partyIds,
+    parties: { 1: [...state.parties[1]], 2: [...state.parties[2]] },
+    activePartyId: state.activePartyId,
+    potions: state.potions,
     fallenRoster: state.fallenRoster,
     inventory: state.inventory ?? [],
     activeCombatState: state.activeCombatState,
+    activeExpeditionEvent: state.activeExpeditionEvent ?? null,
     proceduralTraits: state.proceduralTraits ?? {},
     settings: { ...state.settings },
   };
@@ -241,10 +339,23 @@ export function decodeSave(raw: string): DecodeSaveResult {
     };
   }
 
+  const { partyIds: legacyPartyIds, parties: rawParties, activePartyId, potions, activeCombatState, ...rest } =
+    result.data;
+
   const state: GameState = {
-    ...result.data,
-    inventory: result.data.inventory ?? [],
-    proceduralTraits: result.data.proceduralTraits ?? {},
+    ...rest,
+    parties: normalizeParties(rawParties, legacyPartyIds),
+    activePartyId: (activePartyId ?? 1) as PartyId,
+    potions: typeof potions === 'number' ? potions : INITIAL_POTIONS,
+    inventory: rest.inventory ?? [],
+    activeCombatState: activeCombatState
+      ? {
+          ...activeCombatState,
+          guardFatigueStacks: activeCombatState.guardFatigueStacks ?? 0,
+        }
+      : null,
+    activeExpeditionEvent: rest.activeExpeditionEvent ?? null,
+    proceduralTraits: rest.proceduralTraits ?? {},
   };
   return { ok: true, state };
 }

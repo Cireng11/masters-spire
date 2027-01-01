@@ -1,17 +1,29 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
-import { EXPEDITION_BY_ID, rollExpeditionDrop } from '../data/expeditions';
+import { rollEquipmentFromTier } from '../data/equipment';
+import {
+  EXPEDITION_BY_ID,
+  rollExpeditionDrop,
+  rollExpeditionGems,
+  rollExpeditionPotions,
+  rollRangeInt,
+} from '../data/expeditions';
 import { FLOOR_BY_NUMBER } from '../data/floors';
 import {
   initCombatState,
-  initExpeditionCombatState,
   issueMasterCommand,
   rollFallenEquipmentFates,
   stepCombat,
   type CommandResult,
   type MasterCommand,
 } from '../engine/combatEngine';
+import {
+  getGildedMimicDropTier,
+  resolveExpeditionEventChoice,
+  startExpeditionEncounter,
+  type EncounterRollResult,
+} from '../engine/expeditionEngine';
 import {
   emergencyRecruit as runEmergencyRecruit,
   summonHeroes,
@@ -30,17 +42,30 @@ import {
 import { synthesizeHeroes, type SynthesisResult } from '../engine/synthesis';
 import {
   INITIAL_GAME_STATE,
+  INITIAL_POTIONS,
+  getActivePartyIds,
   type ActiveCombatState,
+  type ActiveExpeditionEvent,
   type CombatOutcomeSnapshot,
   type EquipmentFate,
   type EquipmentItem,
   type EquipmentSlot,
+  type ExpeditionEventOutcome,
   type GameState,
   type Hero,
+  type Parties,
+  type PartyId,
 } from '../types';
-import { decodeSave, encodeSave, extractGameState, type DecodeSaveResult } from '../utils/saveCodec';
+import {
+  decodeSave,
+  encodeSave,
+  extractGameState,
+  normalizeParties,
+  type DecodeSaveResult,
+} from '../utils/saveCodec';
 
 export const SAVE_STORAGE_KEY = 'masters-spire-save-v1';
+export const POTION_SHOP_COST = 120;
 
 const memoryStorageMap = new Map<string, string>();
 const memoryStorage: StateStorage = {
@@ -65,10 +90,13 @@ function cloneInitialState(): GameState {
     ...INITIAL_GAME_STATE,
     resources: { ...INITIAL_GAME_STATE.resources },
     activeRoster: [],
-    partyIds: [],
+    parties: { 1: [], 2: [] },
+    activePartyId: 1,
+    potions: INITIAL_POTIONS,
     fallenRoster: [],
     inventory: [],
     activeCombatState: null,
+    activeExpeditionEvent: null,
     proceduralTraits: {},
     settings: { ...INITIAL_GAME_STATE.settings },
   };
@@ -79,23 +107,28 @@ export type ActionResult<T extends object = object> =
   | { ok: false; reason: string };
 
 export type ResolveCombatSummary = {
-  status: 'VICTORY' | 'DEFEAT' | 'RETREATED';
+  status: 'VICTORY' | 'DEFEAT' | 'RETREATED' | 'ESCAPED';
   floor: number;
   expeditionZoneId?: string;
   isFirstClear: boolean;
   goldGained: number;
   gemsGained: number;
   expPerHero: number;
+  potionsGained: number;
   fallenIds: string[];
   voucherGranted: boolean;
   droppedEquipment: EquipmentItem | null;
   equipmentFates: EquipmentFate[];
+  mimicEscaped?: boolean;
 };
 
 export interface GameStore extends GameState {
   // Party management
-  setParty: (heroIds: string[]) => ActionResult;
-  togglePartyMember: (heroId: string) => ActionResult;
+  setActivePartyId: (partyId: PartyId) => void;
+  setParty: (heroIds: string[], partyId?: PartyId) => ActionResult;
+  assignToParty: (heroId: string, targetPartyId: PartyId) => ActionResult;
+  removeFromParty: (heroId: string) => ActionResult;
+  togglePartyMember: (heroId: string, partyId?: PartyId) => ActionResult;
 
   // Equipment management
   equipItem: (heroId: string, itemId: string) => ActionResult;
@@ -108,10 +141,26 @@ export interface GameStore extends GameState {
   trainHero: (heroId: string) => ActionResult<{ expGained: number; goldCost: number }>;
   synthesize: (mainHeroId: string, fodderIds: string[]) => SynthesisResult;
   restAtDorm: () => ActionResult<{ goldCost: number; usedVoucher: boolean }>;
+  buyPotion: () => ActionResult<{ goldCost: number; potions: number }>;
 
   // Combat & Anti-F5 persistence
   startFloor: (floor: number) => ActionResult<{ combat: ActiveCombatState }>;
-  startExpedition: (zoneId: string) => ActionResult<{ combat: ActiveCombatState }>;
+  startExpedition: (
+    zoneId: string,
+    rng?: () => number,
+  ) => ActionResult<{
+    encounterKind: EncounterRollResult['kind'];
+    combat?: ActiveCombatState;
+    event?: ActiveExpeditionEvent;
+  }>;
+  resolveExpeditionEvent: (
+    choice: 'A' | 'B',
+    rng?: () => number,
+  ) => ActionResult<{
+    triggeredCombat?: ActiveCombatState;
+    outcome?: ExpeditionEventOutcome;
+  }>;
+  dismissExpeditionEvent: () => void;
   stepCombatAction: (rng?: () => number) => ActionResult<{ combat: ActiveCombatState }>;
   executeMasterCommand: (cmd: MasterCommand, rng?: () => number) => CommandResult;
   resolveCombat: (rng?: () => number) => ActionResult<{ summary: ResolveCombatSummary }>;
@@ -129,8 +178,55 @@ function buildCombatOutcome(
   rng: () => number = Math.random,
 ): CombatOutcomeSnapshot {
   const zone = combat.expeditionZoneId ? EXPEDITION_BY_ID[combat.expeditionZoneId] : undefined;
-  const droppedEquipment =
-    combat.status === 'VICTORY' && zone ? rollExpeditionDrop(zone, rng) : null;
+  const floorDef = FLOOR_BY_NUMBER[combat.floor];
+  const isVictory = combat.status === 'VICTORY';
+  const isEscaped = combat.status === 'ESCAPED';
+
+  let droppedEquipment: EquipmentItem | null = null;
+  let goldGained = 0;
+  let gemsGained = 0;
+  let expPerHero = 0;
+  let potionsGained = 0;
+  let mimicEscaped = false;
+
+  if (zone) {
+    if (combat.isHiddenBoss && isVictory) {
+      // 100% Guaranteed Tier 4 Relic + 120-200 Gems + large EXP
+      droppedEquipment = rollEquipmentFromTier(4, rng);
+      gemsGained = rollRangeInt(120, 200, rng);
+      goldGained = Math.round(zone.goldReward * 1.5);
+      expPerHero = Math.round(zone.expPerHero * 2.2);
+      potionsGained = rollExpeditionPotions(rng);
+    } else if (combat.isGildedMimic && isVictory) {
+      // 500-800 Gold + 80-120 Gems + 80% drop 1 Tier above zone (max Tier 3)
+      goldGained = rollRangeInt(500, 800, rng);
+      gemsGained = rollRangeInt(80, 120, rng);
+      droppedEquipment =
+        rng() < 0.8 ? rollEquipmentFromTier(getGildedMimicDropTier(zone), rng) : null;
+      expPerHero = zone.expPerHero;
+      potionsGained = rollExpeditionPotions(rng);
+    } else if (combat.isGildedMimic && isEscaped) {
+      // Mimic fled: 0 loot, party safe, small EXP
+      goldGained = 0;
+      gemsGained = 0;
+      droppedEquipment = null;
+      expPerHero = Math.round(zone.expPerHero * 0.25);
+      mimicEscaped = true;
+    } else if (isVictory) {
+      const bonus = combat.dropBonus ?? 0;
+      droppedEquipment = rollExpeditionDrop(zone, rng, bonus);
+      gemsGained = rollExpeditionGems(zone, rng, bonus);
+      goldGained = zone.goldReward;
+      expPerHero = zone.expPerHero;
+      potionsGained = rollExpeditionPotions(rng);
+    }
+  } else if (isVictory) {
+    goldGained = combat.isFirstClear
+      ? floorDef.firstClearGold
+      : Math.floor(floorDef.firstClearGold * 0.3);
+    gemsGained = combat.isFirstClear ? floorDef.firstClearGems : 0;
+    expPerHero = floorExpPerHero(combat.floor, combat.isFirstClear);
+  }
 
   const fallenUnitIds = new Set(
     combat.units
@@ -140,7 +236,15 @@ function buildCombatOutcome(
   const fallenHeroes = activeRoster.filter((h) => fallenUnitIds.has(h.id));
   const equipmentFates = rollFallenEquipmentFates(fallenHeroes, rng);
 
-  return { droppedEquipment, equipmentFates };
+  return {
+    droppedEquipment,
+    equipmentFates,
+    goldGained,
+    gemsGained,
+    expPerHero,
+    ...(potionsGained > 0 ? { potionsGained } : {}),
+    ...(mimicEscaped ? { mimicEscaped: true } : {}),
+  };
 }
 
 function finalizeCombatOutcomeIfEnded(
@@ -173,11 +277,19 @@ export const useGameStore = create<GameStore>()(
     (set, get) => ({
       ...cloneInitialState(),
 
-      setParty: (heroIds) => {
+      setActivePartyId: (partyId) => {
+        const state = get();
+        if (state.activeCombatState || state.activeExpeditionEvent) return;
+        set({ activePartyId: partyId });
+      },
+
+      setParty: (heroIds, partyId) => {
         const state = get();
         if (state.activeCombatState) {
           return { ok: false, reason: 'Tidak bisa mengubah party saat bertarung.' };
         }
+        const targetId: PartyId = partyId ?? state.activePartyId;
+        const otherId: PartyId = targetId === 1 ? 2 : 1;
         const unique = Array.from(new Set(heroIds));
         if (unique.length > 4) {
           return { ok: false, reason: 'Maksimal 4 hero dalam party.' };
@@ -188,16 +300,69 @@ export const useGameStore = create<GameStore>()(
         if (unique.some((id) => !aliveIds.has(id))) {
           return { ok: false, reason: 'Ada hero yang tidak valid atau sudah gugur.' };
         }
-        set({ partyIds: unique });
+        const otherSet = new Set(state.parties[otherId]);
+        if (unique.some((id) => otherSet.has(id))) {
+          return {
+            ok: false,
+            reason: `Hero sudah berada di Party ${otherId}. Satu hero hanya boleh di 1 party.`,
+          };
+        }
+        set({
+          parties: {
+            ...state.parties,
+            [targetId]: unique,
+          },
+        });
         return { ok: true };
       },
 
-      togglePartyMember: (heroId) => {
+      assignToParty: (heroId, targetPartyId) => {
         const state = get();
-        if (state.partyIds.includes(heroId)) {
-          return get().setParty(state.partyIds.filter((id) => id !== heroId));
+        if (state.activeCombatState) {
+          return { ok: false, reason: 'Tidak bisa mengubah party saat bertarung.' };
         }
-        return get().setParty([...state.partyIds, heroId]);
+        const hero = state.activeRoster.find((h) => h.id === heroId && h.status === 'ALIVE');
+        if (!hero) {
+          return { ok: false, reason: 'Hero tidak valid atau sudah gugur.' };
+        }
+        const otherId: PartyId = targetPartyId === 1 ? 2 : 1;
+        if (state.parties[targetPartyId].includes(heroId)) {
+          return { ok: true };
+        }
+        if (state.parties[targetPartyId].length >= 4) {
+          return { ok: false, reason: `Party ${targetPartyId} sudah penuh (maksimal 4 hero).` };
+        }
+        set({
+          parties: {
+            ...state.parties,
+            [otherId]: state.parties[otherId].filter((id) => id !== heroId),
+            [targetPartyId]: [...state.parties[targetPartyId], heroId],
+          },
+        });
+        return { ok: true };
+      },
+
+      removeFromParty: (heroId) => {
+        const state = get();
+        if (state.activeCombatState) {
+          return { ok: false, reason: 'Tidak bisa mengubah party saat bertarung.' };
+        }
+        set({
+          parties: {
+            1: state.parties[1].filter((id) => id !== heroId),
+            2: state.parties[2].filter((id) => id !== heroId),
+          },
+        });
+        return { ok: true };
+      },
+
+      togglePartyMember: (heroId, partyId) => {
+        const state = get();
+        const targetId: PartyId = partyId ?? state.activePartyId;
+        if (state.parties[targetId].includes(heroId)) {
+          return get().removeFromParty(heroId);
+        }
+        return get().assignToParty(heroId, targetId);
       },
 
       equipItem: (heroId, itemId) => {
@@ -328,7 +493,8 @@ export const useGameStore = create<GameStore>()(
         set({
           dayCount: res.nextState.dayCount,
           activeRoster: res.nextState.activeRoster,
-          partyIds: res.pulled.map((h) => h.id),
+          parties: { 1: res.pulled.map((h) => h.id), 2: [] },
+          activePartyId: 1,
         });
         return res;
       },
@@ -425,10 +591,35 @@ export const useGameStore = create<GameStore>()(
         return { ok: true, goldCost, usedVoucher };
       },
 
+      buyPotion: () => {
+        const state = get();
+        if (state.activeCombatState) {
+          return { ok: false, reason: 'Tidak bisa membeli suplai saat bertarung.' };
+        }
+        if (state.resources.gold < POTION_SHOP_COST) {
+          return {
+            ok: false,
+            reason: `Gold tidak cukup (butuh ${POTION_SHOP_COST} Gold).`,
+          };
+        }
+        const nextPotions = state.potions + 1;
+        set({
+          resources: {
+            ...state.resources,
+            gold: state.resources.gold - POTION_SHOP_COST,
+          },
+          potions: nextPotions,
+        });
+        return { ok: true, goldCost: POTION_SHOP_COST, potions: nextPotions };
+      },
+
       startFloor: (floor) => {
         const state = get();
         if (state.activeCombatState) {
           return { ok: false, reason: 'Masih ada pertarungan yang berlangsung.' };
+        }
+        if (state.activeExpeditionEvent) {
+          return { ok: false, reason: 'Selesaikan event Reruntuhan Luar terlebih dahulu.' };
         }
         const floorDef = FLOOR_BY_NUMBER[floor];
         if (!floorDef) {
@@ -438,7 +629,7 @@ export const useGameStore = create<GameStore>()(
           return { ok: false, reason: `Lantai ${floor} belum terbuka.` };
         }
 
-        const party = state.partyIds
+        const party = getActivePartyIds(state)
           .map((id) => state.activeRoster.find((h) => h.id === id && h.status === 'ALIVE'))
           .filter((h): h is Hero => Boolean(h));
 
@@ -457,38 +648,49 @@ export const useGameStore = create<GameStore>()(
         return { ok: true, combat };
       },
 
-      startExpedition: (zoneId) => {
+      startExpedition: (zoneId, rng) => {
         const state = get();
-        if (state.activeCombatState) {
-          return { ok: false, reason: 'Masih ada pertarungan yang berlangsung.' };
-        }
-        const zone = EXPEDITION_BY_ID[zoneId];
-        if (!zone) {
-          return { ok: false, reason: 'Zona ekspedisi tidak valid.' };
-        }
-        if (state.highestFloorCleared < zone.unlockFloor) {
-          return {
-            ok: false,
-            reason: `Selesaikan Lantai ${zone.unlockFloor} terlebih dahulu untuk membuka ${zone.name}.`,
-          };
-        }
-
-        const party = state.partyIds
-          .map((id) => state.activeRoster.find((h) => h.id === id && h.status === 'ALIVE'))
-          .filter((h): h is Hero => Boolean(h));
-
-        if (party.length === 0) {
-          return { ok: false, reason: 'Pilih minimal 1 hero hidup ke dalam party.' };
-        }
-
-        const combat = initExpeditionCombatState(zone.id, party);
+        const res = startExpeditionEncounter(extractGameState(state), zoneId, rng);
+        if (!res.ok) return res;
 
         set({
-          dayCount: state.dayCount + 1,
-          activeCombatState: combat,
+          dayCount: res.nextState.dayCount,
+          activeRoster: res.nextState.activeRoster,
+          activeCombatState: res.nextState.activeCombatState,
+          activeExpeditionEvent: res.nextState.activeExpeditionEvent ?? null,
         });
 
-        return { ok: true, combat };
+        return {
+          ok: true,
+          encounterKind: res.encounterKind,
+          combat: res.combat,
+          event: res.event,
+        };
+      },
+
+      resolveExpeditionEvent: (choice, rng) => {
+        const state = get();
+        const res = resolveExpeditionEventChoice(extractGameState(state), choice, rng);
+        if (!res.ok) return res;
+
+        set({
+          resources: res.nextState.resources,
+          potions: res.nextState.potions,
+          activeRoster: res.nextState.activeRoster,
+          inventory: res.nextState.inventory ?? state.inventory ?? [],
+          activeCombatState: res.nextState.activeCombatState,
+          activeExpeditionEvent: res.nextState.activeExpeditionEvent ?? null,
+        });
+
+        return {
+          ok: true,
+          triggeredCombat: res.triggeredCombat,
+          outcome: res.outcome,
+        };
+      },
+
+      dismissExpeditionEvent: () => {
+        set({ activeExpeditionEvent: null });
       },
 
       stepCombatAction: (rng) => {
@@ -507,10 +709,14 @@ export const useGameStore = create<GameStore>()(
         if (!state.activeCombatState) {
           return { ok: false, reason: 'Tidak ada pertarungan aktif.' };
         }
+        if (cmd.type === 'POTION' && state.potions <= 0) {
+          return { ok: false, reason: 'Stok Potion habis!' };
+        }
         const res = issueMasterCommand(state.activeCombatState, cmd, rng, state.proceduralTraits);
         if (!res.ok) return res;
         const finalized = finalizeCombatOutcomeIfEnded(res.state, state.activeRoster, rng);
-        set({ activeCombatState: finalized });
+        const nextPotions = cmd.type === 'POTION' ? Math.max(0, state.potions - 1) : state.potions;
+        set({ activeCombatState: finalized, potions: nextPotions });
         return { ok: true, state: finalized };
       },
 
@@ -532,21 +738,27 @@ export const useGameStore = create<GameStore>()(
           : undefined;
         const floorDef = FLOOR_BY_NUMBER[combat.floor];
         const isVictory = finalStatus === 'VICTORY';
+        const isEscaped = finalStatus === 'ESCAPED';
 
-        const goldGained = isVictory
-          ? zone
-            ? zone.goldReward
-            : combat.isFirstClear
-              ? floorDef.firstClearGold
-              : Math.floor(floorDef.firstClearGold * 0.3)
-          : 0;
+        const goldGained =
+          outcome.goldGained ??
+          (isVictory
+            ? zone
+              ? zone.goldReward
+              : combat.isFirstClear
+                ? floorDef.firstClearGold
+                : Math.floor(floorDef.firstClearGold * 0.3)
+            : 0);
         const gemsGained =
-          !zone && isVictory && combat.isFirstClear ? floorDef.firstClearGems : 0;
-        const baseExp = isVictory
-          ? zone
-            ? zone.expPerHero
-            : floorExpPerHero(combat.floor, combat.isFirstClear)
-          : 0;
+          outcome.gemsGained ??
+          (!zone && isVictory && combat.isFirstClear ? floorDef.firstClearGems : 0);
+        const baseExp =
+          outcome.expPerHero ??
+          (isVictory
+            ? zone
+              ? zone.expPerHero
+              : floorExpPerHero(combat.floor, combat.isFirstClear)
+            : 0);
 
         const allyUnitMap = new Map(
           combat.units.filter((u) => u.side === 'ALLY').map((u) => [u.id, u]),
@@ -587,7 +799,7 @@ export const useGameStore = create<GameStore>()(
             killCount: hero.killCount + (unit.killsInCombat ?? 0),
           };
 
-          if (isVictory && baseExp > 0) {
+          if ((isVictory || isEscaped) && baseExp > 0) {
             const expMult = getTraitStatMult(
               updated.traits,
               'EXP',
@@ -615,7 +827,11 @@ export const useGameStore = create<GameStore>()(
         ];
 
         const fallenIdSet = new Set(newlyFallen.map((h) => h.id));
-        const nextPartyIds = state.partyIds.filter((id) => !fallenIdSet.has(id));
+        const nextParties: Parties = {
+          1: state.parties[1].filter((id) => !fallenIdSet.has(id)),
+          2: state.parties[2].filter((id) => !fallenIdSet.has(id)),
+        };
+        const potionsGained = outcome.potionsGained ?? 0;
         const nextHighestFloor =
           !zone && isVictory
             ? Math.max(state.highestFloorCleared, combat.floor)
@@ -629,10 +845,11 @@ export const useGameStore = create<GameStore>()(
             gold: state.resources.gold + goldGained,
             gems: state.resources.gems + gemsGained,
           },
+          potions: state.potions + potionsGained,
           highestFloorCleared: nextHighestFloor,
           dormFreeVoucher: state.dormFreeVoucher || voucherGranted,
           activeRoster: nextActiveRoster,
-          partyIds: nextPartyIds,
+          parties: nextParties,
           fallenRoster: [...state.fallenRoster, ...newlyFallen],
           inventory: nextInventory,
           activeCombatState: null,
@@ -648,10 +865,12 @@ export const useGameStore = create<GameStore>()(
             goldGained,
             gemsGained,
             expPerHero: baseExp,
+            potionsGained,
             fallenIds: newlyFallen.map((h) => h.id),
             voucherGranted,
             droppedEquipment: outcome.droppedEquipment,
             equipmentFates: outcome.equipmentFates,
+            ...(outcome.mimicEscaped ? { mimicEscaped: true } : {}),
           },
         };
       },
@@ -679,6 +898,27 @@ export const useGameStore = create<GameStore>()(
       name: SAVE_STORAGE_KEY,
       storage: createJSONStorage(() => getSafeStorage()),
       partialize: (state) => extractGameState(state),
+      merge: (persistedState, currentState) => {
+        if (!persistedState || typeof persistedState !== 'object') {
+          return currentState;
+        }
+        const raw = persistedState as Partial<GameState> & { partyIds?: string[] };
+        const { partyIds: legacyPartyIds, parties: rawParties, activePartyId, potions, activeCombatState, ...rest } =
+          raw;
+        return {
+          ...currentState,
+          ...rest,
+          parties: normalizeParties(rawParties, legacyPartyIds),
+          activePartyId: activePartyId === 2 ? 2 : 1,
+          potions: typeof potions === 'number' ? potions : INITIAL_POTIONS,
+          activeCombatState: activeCombatState
+            ? {
+                ...activeCombatState,
+                guardFatigueStacks: activeCombatState.guardFatigueStacks ?? 0,
+              }
+            : null,
+        };
+      },
     },
   ),
 );
