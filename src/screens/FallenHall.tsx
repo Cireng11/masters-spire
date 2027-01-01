@@ -1,5 +1,6 @@
 import { Skull, Trophy } from 'lucide-react';
 import { rarityColor, rarityStars } from '../components/HeroCard';
+import { HeroPortrait } from '../components/HeroPortrait';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { useGameStore } from '../store/useGameStore';
 
@@ -53,21 +54,33 @@ export function FallenHall() {
                 key={hero.id}
                 className="rounded-lg border border-[#A61C3C]/40 bg-[#1B2230] p-4"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-slate-100">{hero.name}</span>
-                      <span className={`text-xs font-bold ${rarityColor(hero.rarity)}`}>
-                        {rarityStars(hero.rarity)}
+                <div className="flex items-start gap-2.5">
+                  <HeroPortrait hero={hero} size="md" isDead />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="line-clamp-2 font-bold text-slate-100" title={hero.name}>
+                            {hero.name}
+                          </span>
+                          <span className={`shrink-0 text-xs font-bold ${rarityColor(hero.rarity)}`}>
+                            {rarityStars(hero.rarity)}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                          <span className="rounded border border-slate-700/80 bg-[#0B0F19] px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                            {arch?.name ?? hero.archetypeId}
+                          </span>
+                          <span>
+                            [{hero.role}] • Lv.{hero.level}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded bg-[#A61C3C]/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">
+                        DEAD
                       </span>
                     </div>
-                    <div className="text-xs text-slate-400">
-                      {arch?.name ?? hero.archetypeId} • [{hero.role}] • Lv.{hero.level}
-                    </div>
                   </div>
-                  <span className="rounded bg-[#A61C3C]/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">
-                    DEAD
-                  </span>
                 </div>
 
                 <div className="mt-3 space-y-1 rounded border border-slate-800 bg-[#0B0F19] p-2.5 text-xs text-slate-300">

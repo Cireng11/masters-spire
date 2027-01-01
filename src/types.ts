@@ -1,5 +1,6 @@
 export type Role = 'TANK' | 'WARRIOR' | 'RANGER' | 'MAGE' | 'HEALER';
 export type Rarity = 1 | 2 | 3 | 4;
+export type Gender = 'M' | 'F';
 
 // Mutually exclusive trait pairs enforced in gachaEngine.ts (also forbid duplicate trait1 === trait2)
 export const TRAIT_CONFLICTS: [string, string][] = [
@@ -38,6 +39,7 @@ export interface Hero {
   id: string;
   archetypeId: string;
   name: string;
+  gender?: Gender;
   rarity: Rarity;
   role: Role;
   level: number;

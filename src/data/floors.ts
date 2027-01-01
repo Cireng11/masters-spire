@@ -5,6 +5,7 @@ export interface FloorEnemySpec {
   enemyClass: EnemyClass;
   count: number;
   mechanic?: EnemyMechanic;
+  atkMult?: number;
 }
 
 export interface FloorDefinition {
@@ -49,7 +50,7 @@ export const FLOORS: FloorDefinition[] = [
     firstClearGold: 210,
     firstClearGems: 120,
     enemies: [
-      { name: 'Dire Bat', enemyClass: 'RANGED', count: 3 },
+      { name: 'Dire Bat', enemyClass: 'RANGED', count: 3, atkMult: 0.8 },
       { name: 'Orc Brute', enemyClass: 'MELEE', count: 1 },
     ],
     specialDesc: 'High SPD; tests Tank Aggro',
@@ -121,8 +122,8 @@ export const FLOORS: FloorDefinition[] = [
     firstClearGold: 600,
     firstClearGems: 200,
     enemies: [
-      { name: 'Blood Berserker', enemyClass: 'MELEE', count: 2 },
-      { name: 'Executioner', enemyClass: 'MELEE', count: 2 },
+      { name: 'Blood Berserker', enemyClass: 'MELEE', count: 2, atkMult: 1.2 },
+      { name: 'Executioner', enemyClass: 'MELEE', count: 2, atkMult: 1.2 },
     ],
     specialDesc: 'High burst DMG; tests Bertahan & Potion',
   },

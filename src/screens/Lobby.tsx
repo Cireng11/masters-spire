@@ -368,14 +368,14 @@ export function Lobby({ onNavigate }: LobbyProps) {
                 </div>
                 <div className="space-y-1">
                   {lastPulled.map((h) => (
-                    <div key={h.id} className="flex items-center justify-between text-xs">
-                      <span>
+                    <div key={h.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="min-w-0 flex-1 truncate" title={h.name}>
                         <span className="font-semibold text-slate-100">{h.name}</span>{' '}
                         <span className="text-slate-400">
                           ({ARCHETYPE_BY_ID[h.archetypeId]?.name ?? h.role})
                         </span>
                       </span>
-                      <span className={`font-bold ${rarityColor(h.rarity)}`}>
+                      <span className={`shrink-0 font-bold ${rarityColor(h.rarity)}`}>
                         {rarityStars(h.rarity)} [{h.traits.join(', ')}]
                       </span>
                     </div>

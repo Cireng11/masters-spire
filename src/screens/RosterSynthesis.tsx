@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { Flame, Sparkles, Users } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { HeroCard, rarityColor, rarityStars } from '../components/HeroCard';
+import { HeroPortrait } from '../components/HeroPortrait';
+import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { resolveDialogue } from '../engine/dialogueEngine';
 import { MAX_LEVEL, synthesisTransferExp } from '../engine/stats';
 import { MAX_SYNTH_BONUS_COUNT } from '../engine/synthesis';
@@ -123,10 +125,14 @@ export function RosterSynthesis() {
     }
     soundManager.play(res.promoted ? 'victory' : 'command');
     setFodderIds([]);
+    const titleChanged = res.promoted && res.newName !== res.previousName;
+    const promoText = res.promoted
+      ? titleChanged
+        ? ` • PROMOTE ke ${res.newRarity}★! Gelar baru: "${res.newName}"!`
+        : ` • PROMOTE ke ${res.newRarity}★!`
+      : '';
     setFeedback({
-      text: `${mainHero.name} menyerap ${sacrificedNames} (+${res.expGained} EXP${
-        res.promoted ? ` • PROMOTE ke ${mainHero.rarity + 1}★!` : ''
-      }).`,
+      text: `${res.previousName} menyerap ${sacrificedNames} (+${res.expGained} EXP${promoText}).`,
       dialogue: dialogue.text,
     });
   };
@@ -275,22 +281,36 @@ export function RosterSynthesis() {
             <div className="rounded border border-slate-700 bg-[#0B0F19] p-3 text-xs">
               <div className="text-[11px] text-slate-400">Hero Utama</div>
               {mainHero ? (
-                <div className="mt-1 flex items-center justify-between">
-                  <span className="font-bold text-slate-100">
-                    {mainHero.name} (Lv.{mainHero.level}/{MAX_LEVEL[mainHero.rarity]})
-                  </span>
-                  <span className={`font-bold ${rarityColor(mainHero.rarity)}`}>
-                    {rarityStars(mainHero.rarity)}
-                  </span>
+                <div className="mt-1.5 flex items-center gap-3">
+                  <HeroPortrait hero={mainHero} size="lg" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="min-w-0 flex-1 truncate font-bold text-slate-100"
+                        title={mainHero.name}
+                      >
+                        {mainHero.name}
+                      </span>
+                      <span className={`shrink-0 font-bold ${rarityColor(mainHero.rarity)}`}>
+                        {rarityStars(mainHero.rarity)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                      <span className="rounded border border-slate-700/80 bg-[#1B2230] px-1.5 py-0.5 text-[10px] text-slate-300">
+                        {ARCHETYPE_BY_ID[mainHero.archetypeId]?.name ?? mainHero.archetypeId}
+                      </span>
+                      <span>
+                        Lv.{mainHero.level}/{MAX_LEVEL[mainHero.rarity]}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Bonus Sintesis: {mainHero.synthBonusCount}/{MAX_SYNTH_BONUS_COUNT} (+
+                      {mainHero.synthBonusHp} HP, +{mainHero.synthBonusAtk} ATK)
+                    </div>
+                  </div>
                 </div>
               ) : (
                 <div className="mt-1 text-slate-500">Pilih 1 Hero Utama dari roster.</div>
-              )}
-              {mainHero && (
-                <div className="mt-1 text-[11px] text-slate-400">
-                  Bonus Sintesis: {mainHero.synthBonusCount}/{MAX_SYNTH_BONUS_COUNT} (+
-                  {mainHero.synthBonusHp} HP, +{mainHero.synthBonusAtk} ATK)
-                </div>
               )}
             </div>
 
@@ -312,13 +332,21 @@ export function RosterSynthesis() {
                   Pilih 1–3 hero cadangan (bukan di Active Party).
                 </div>
               ) : (
-                <ul className="mt-1.5 space-y-1">
+                <ul className="mt-1.5 space-y-1.5">
                   {fodders.map((f) => (
-                    <li key={f.id} className="flex items-center justify-between text-rose-200">
-                      <span>
-                        {f.name} (Lv.{f.level})
-                      </span>
-                      <span className="text-[11px] text-slate-400">
+                    <li key={f.id} className="flex items-center justify-between gap-2 text-rose-200">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <HeroPortrait hero={f} size="xs" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium" title={f.name}>
+                            {f.name}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-400">
+                            {ARCHETYPE_BY_ID[f.archetypeId]?.name ?? f.archetypeId} • Lv.{f.level}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-slate-400">
                         {rarityStars(f.rarity)} • +{synthesisTransferExp(f)} EXP
                       </span>
                     </li>

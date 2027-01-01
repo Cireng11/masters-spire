@@ -190,7 +190,7 @@ describe('useGameStore & saveCodec integration', () => {
     if (res1.ok) {
       expect(res1.summary.goldGained).toBe(120);
       expect(res1.summary.gemsGained).toBe(100);
-      expect(res1.summary.expPerHero).toBe(90);
+      expect(res1.summary.expPerHero).toBe(150);
       expect(res1.summary.fallenIds).toEqual(['b']);
     }
     expect(useGameStore.getState().highestFloorCleared).toBe(1);
@@ -198,7 +198,7 @@ describe('useGameStore & saveCodec integration', () => {
     expect(useGameStore.getState().fallenRoster[0].deathInfo?.killedBy).toBe('Slime #1');
     expect(useGameStore.getState().partyIds).toEqual(['a']);
 
-    // Re-run Floor 1 => 30% Gold (36), 0 Gem, 50% EXP (45), +1 Day
+    // Re-run Floor 1 => 30% Gold (36), 0 Gem, 60% EXP (90), +1 Day
     const enterRerun = useGameStore.getState().startFloor(1);
     expect(enterRerun.ok).toBe(true);
     expect(useGameStore.getState().activeCombatState?.isFirstClear).toBe(false);
@@ -217,7 +217,7 @@ describe('useGameStore & saveCodec integration', () => {
     if (res2.ok) {
       expect(res2.summary.goldGained).toBe(36);
       expect(res2.summary.gemsGained).toBe(0);
-      expect(res2.summary.expPerHero).toBe(45);
+      expect(res2.summary.expPerHero).toBe(90);
     }
 
     // Confirm heroA stats remain valid after level/EXP update

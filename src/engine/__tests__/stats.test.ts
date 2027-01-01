@@ -37,11 +37,11 @@ describe('stats formulas', () => {
   it('computes expToNextLevel and floorExpPerHero matching SPEC Section 4 & 7.4', () => {
     expect(expToNextLevel(1)).toBe(100);
     expect(expToNextLevel(2)).toBe(Math.floor(100 * Math.pow(2, 1.35)));
-    expect(floorExpPerHero(1, true)).toBe(90);
-    expect(floorExpPerHero(2, true)).toBe(245);
-    expect(floorExpPerHero(5, true)).toBe(928);
-    expect(floorExpPerHero(10, true)).toBe(2536);
-    expect(floorExpPerHero(5, false)).toBe(Math.floor(928 * 0.5));
+    expect(floorExpPerHero(1, true)).toBe(150);
+    expect(floorExpPerHero(2, true)).toBe(Math.floor(150 * Math.pow(2, 1.45)));
+    expect(floorExpPerHero(5, true)).toBe(Math.floor(150 * Math.pow(5, 1.45)));
+    expect(floorExpPerHero(10, true)).toBe(Math.floor(150 * Math.pow(10, 1.45)));
+    expect(floorExpPerHero(5, false)).toBe(Math.floor(floorExpPerHero(5, true) * 0.6));
   });
 
   it('prevents double-scaling when promoting a 3-star hero to 4-star (1.90/1.55 ratio)', () => {
@@ -91,14 +91,14 @@ describe('stats formulas', () => {
 
   it('scales enemy stats per floor and class', () => {
     const f1Melee = enemyScaling(1, 'MELEE');
-    expect(f1Melee).toEqual({ maxHp: 65, atk: 14, def: 6, spd: 9 });
+    expect(f1Melee).toEqual({ maxHp: 75, atk: 18, def: 7, spd: 9 });
 
     const f5Boss = enemyScaling(5, 'BOSS');
-    const scale5 = 1 + 0.24 * 4;
+    const scale5 = 1 + 0.34 * 4;
     expect(f5Boss).toEqual({
-      maxHp: Math.round(260 * scale5),
-      atk: Math.round(24 * scale5),
-      def: Math.round(11 * scale5),
+      maxHp: Math.round(320 * scale5),
+      atk: Math.round(30 * scale5),
+      def: Math.round(13 * scale5),
       spd: 11 + Math.floor(5 / 3),
     });
   });

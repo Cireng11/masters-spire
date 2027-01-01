@@ -110,4 +110,78 @@ describe('synthesis', () => {
     const res = synthesizeHeroes(state, 'main', ['f1']);
     expect(res.ok).toBe(false);
   });
+
+  it('applies and upgrades veteran titles when a 1★ hero promotes to 3★ and then 4★, while keeping natural 3★ names intact', () => {
+    // 1★ Footman currently at 2★ Lv.15 promoting to 3★
+    const lowMain = makeHero('low_main', {
+      archetypeId: 'footman',
+      name: 'Bram',
+      rarity: 2,
+      level: 15, // MAX_LEVEL[2]
+    });
+    const f1 = makeHero('f1', { rarity: 2 });
+    const f2 = makeHero('f2', { rarity: 2 });
+
+    const stateTo3: GameState = {
+      ...INITIAL_GAME_STATE,
+      resources: { gold: 1000, gems: 0, pityCounter: 0 },
+      activeRoster: [lowMain, f1, f2],
+      partyIds: ['low_main'],
+    };
+
+    const res3 = synthesizeHeroes(stateTo3, 'low_main', ['f1', 'f2'], () => 0);
+    expect(res3.ok).toBe(true);
+    if (!res3.ok) return;
+    expect(res3.promoted).toBe(true);
+    expect(res3.previousName).toBe('Bram');
+    expect(res3.newName.startsWith('Bram, ')).toBe(true);
+    expect(res3.newName.split(',')).toHaveLength(2);
+
+    // Now promote the same hero from 3★ Lv.20 to 4★
+    const promoted3 = res3.nextState.activeRoster.find((h) => h.id === 'low_main')!;
+    const readyFor4: Hero = { ...promoted3, level: 20 }; // MAX_LEVEL[3]
+    const f3 = makeHero('f3', { rarity: 3 });
+    const f4 = makeHero('f4', { rarity: 3 });
+
+    const stateTo4: GameState = {
+      ...INITIAL_GAME_STATE,
+      resources: { gold: 1000, gems: 0, pityCounter: 0 },
+      activeRoster: [readyFor4, f3, f4],
+      partyIds: ['low_main'],
+    };
+
+    const res4 = synthesizeHeroes(stateTo4, 'low_main', ['f3', 'f4'], () => 0);
+    expect(res4.ok).toBe(true);
+    if (!res4.ok) return;
+    expect(res4.promoted).toBe(true);
+    expect(res4.newName.startsWith('Bram, ')).toBe(true);
+    expect(res4.newName).not.toBe(res3.newName);
+    expect(res4.newName.split(',')).toHaveLength(2);
+
+    // Natural 3★ Aegis Paladin promoting to 4★ keeps iconic name
+    const nat3 = makeHero('nat3', {
+      archetypeId: 'aegis_paladin',
+      role: 'TANK',
+      name: 'Ser Roland, the Iron Aegis',
+      rarity: 3,
+      level: 20,
+    });
+    const f5 = makeHero('f5', { rarity: 3 });
+    const f6 = makeHero('f6', { rarity: 3 });
+    const resNat = synthesizeHeroes(
+      {
+        ...INITIAL_GAME_STATE,
+        resources: { gold: 1000, gems: 0, pityCounter: 0 },
+        activeRoster: [nat3, f5, f6],
+        partyIds: ['nat3'],
+      },
+      'nat3',
+      ['f5', 'f6'],
+      () => 0,
+    );
+    expect(resNat.ok).toBe(true);
+    if (!resNat.ok) return;
+    expect(resNat.promoted).toBe(true);
+    expect(resNat.newName).toBe('Ser Roland, the Iron Aegis');
+  });
 });

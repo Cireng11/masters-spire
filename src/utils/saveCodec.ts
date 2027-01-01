@@ -30,6 +30,7 @@ const HeroSchema = z.object({
   id: z.string().min(1),
   archetypeId: z.string().min(1),
   name: z.string().min(1),
+  gender: z.enum(['M', 'F']).optional(),
   rarity: RaritySchema,
   role: RoleSchema,
   level: z.number().int().min(1).max(25),

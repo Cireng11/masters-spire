@@ -1,4 +1,5 @@
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
+import { applyVeteranTitle } from '../data/names';
 import type { GameState, Hero, Rarity } from '../types';
 import {
   MAX_LEVEL,
@@ -11,13 +12,22 @@ import {
 export const MAX_SYNTH_BONUS_COUNT = 10;
 
 export type SynthesisResult =
-  | { ok: true; nextState: GameState; promoted: boolean; expGained: number }
+  | {
+      ok: true;
+      nextState: GameState;
+      promoted: boolean;
+      expGained: number;
+      previousName: string;
+      newName: string;
+      newRarity: Rarity;
+    }
   | { ok: false; reason: string };
 
 export function synthesizeHeroes(
   state: GameState,
   mainHeroId: string,
   fodderIds: string[],
+  rng: () => number = Math.random,
 ): SynthesisResult {
   const uniqueFodderIds = Array.from(new Set(fodderIds));
   if (uniqueFodderIds.length < 1 || uniqueFodderIds.length > 3) {
@@ -70,18 +80,24 @@ export function synthesizeHeroes(
     synthBonusAtk: bonusAtk,
   };
 
+  const arch = ARCHETYPE_BY_ID[updatedMain.archetypeId];
+  const previousName = mainHero.name;
+
   // Promote rarity (+1★) if main hero is at MAX_LEVEL and at least 2 same-star fodder sacrificed
   const sameStarCount = fodders.filter((f) => f.rarity === mainHero.rarity).length;
   let promoted = false;
   if (mainHero.level >= MAX_LEVEL[mainHero.rarity] && mainHero.rarity < 4 && sameStarCount >= 2) {
+    const newRarity = (mainHero.rarity + 1) as Rarity;
+    const baseRarity = arch?.baseRarity ?? mainHero.rarity;
+    const promotedName = applyVeteranTitle(updatedMain.name, baseRarity, newRarity, rng);
     updatedMain = {
       ...updatedMain,
-      rarity: (mainHero.rarity + 1) as Rarity,
+      rarity: newRarity,
+      name: promotedName,
     };
     promoted = true;
   }
 
-  const arch = ARCHETYPE_BY_ID[updatedMain.archetypeId];
   if (arch) {
     const newStats = computeHeroStats(updatedMain, arch);
     updatedMain = {
@@ -104,6 +120,9 @@ export function synthesizeHeroes(
     ok: true,
     promoted,
     expGained,
+    previousName,
+    newName: updatedMain.name,
+    newRarity: updatedMain.rarity,
     nextState: {
       ...state,
       resources: {

@@ -1,6 +1,7 @@
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { MAX_LEVEL, computeHeroStats, expToNextLevel } from '../engine/stats';
 import type { Hero } from '../types';
+import { HeroPortrait } from './HeroPortrait';
 
 export function moraleZone(morale: number): { label: string; color: string } {
   if (morale >= 80) return { label: 'Terinspirasi', color: 'text-[#22C55E]' };
@@ -53,29 +54,43 @@ export function HeroCard({ hero, inParty, selected, badge, onClick, action }: He
             : 'border-slate-700/80'
       }`}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate font-bold text-slate-100">{hero.name}</span>
-            <span className={`text-xs font-bold ${rarityColor(hero.rarity)}`}>
-              {rarityStars(hero.rarity)}
-            </span>
+      <div className="flex items-start gap-2.5">
+        <HeroPortrait hero={hero} size="md" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate font-bold text-slate-100" title={hero.name}>
+                  {hero.name}
+                </span>
+                <span className={`shrink-0 text-xs font-bold ${rarityColor(hero.rarity)}`}>
+                  {rarityStars(hero.rarity)}
+                </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                <span className="rounded border border-slate-700/80 bg-[#0B0F19] px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                  {arch?.name ?? hero.archetypeId}
+                </span>
+                <span>
+                  [{hero.role}] • Lv.{hero.level}/{maxLv}
+                </span>
+              </div>
+            </div>
+            {(inParty || badge) && (
+              <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                {inParty && (
+                  <span className="rounded bg-[#22C55E]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#22C55E]">
+                    PARTY
+                  </span>
+                )}
+                {badge && (
+                  <span className="rounded bg-[#C59B27]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#C59B27]">
+                    {badge}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
-          <div className="text-xs text-slate-400">
-            {arch?.name ?? hero.archetypeId} • [{hero.role}] • Lv.{hero.level}/{maxLv}
-          </div>
-        </div>
-        <div className="flex shrink-0 flex-wrap justify-end gap-1">
-          {inParty && (
-            <span className="rounded bg-[#22C55E]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#22C55E]">
-              PARTY
-            </span>
-          )}
-          {badge && (
-            <span className="rounded bg-[#C59B27]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#C59B27]">
-              {badge}
-            </span>
-          )}
         </div>
       </div>
 

@@ -1,9 +1,11 @@
 import { ARCHETYPES } from '../data/archetypes';
+import { generateHeroName } from '../data/names';
 import { TRAITS } from '../data/traits';
 import {
   TRAIT_CONFLICTS,
   type Archetype,
   type GameState,
+  type Gender,
   type Hero,
   type Rarity,
 } from '../types';
@@ -36,12 +38,15 @@ export function rollTraitsForRarity(rarity: Rarity, rng: () => number = Math.ran
 export function createHeroFromArchetype(
   arch: Archetype,
   rng: () => number = Math.random,
+  existingNames?: Set<string>,
 ): Hero {
   const id = `hero_${Date.now()}_${heroSeq++}`;
+  const gender: Gender = rng() < 0.5 ? 'M' : 'F';
   return {
     id,
     archetypeId: arch.id,
-    name: arch.name,
+    name: generateHeroName(arch.baseRarity, arch.id, gender, existingNames, rng),
+    gender,
     rarity: arch.baseRarity,
     role: arch.role,
     level: 1,
@@ -79,6 +84,7 @@ export function summonHeroes(
   }
 
   let pityCounter = state.resources.pityCounter;
+  const existingNames = new Set(state.activeRoster.map((h) => h.name));
   const pulled: Hero[] = [];
 
   for (let i = 0; i < count; i++) {
@@ -93,7 +99,9 @@ export function summonHeroes(
 
     pityCounter = rarity >= 2 ? 0 : pityCounter + 1;
     const candidates = ARCHETYPES.filter((a) => a.baseRarity === rarity);
-    pulled.push(createHeroFromArchetype(pickRandom(candidates, rng), rng));
+    const hero = createHeroFromArchetype(pickRandom(candidates, rng), rng, existingNames);
+    existingNames.add(hero.name);
+    pulled.push(hero);
   }
 
   return {
@@ -131,7 +139,13 @@ export function emergencyRecruit(
     rng,
   );
 
-  const pulled = [tank, warrior, backline].map((arch) => createHeroFromArchetype(arch, rng));
+  const existingNames = new Set(state.activeRoster.map((h) => h.name));
+  const pulled: Hero[] = [];
+  for (const arch of [tank, warrior, backline]) {
+    const hero = createHeroFromArchetype(arch, rng, existingNames);
+    existingNames.add(hero.name);
+    pulled.push(hero);
+  }
 
   return {
     ok: true,

@@ -99,7 +99,7 @@ export function initCombatState(
         role: spec.enemyClass,
         maxHp: stats.maxHp,
         currentHp: stats.maxHp,
-        atk: stats.atk,
+        atk: Math.round(stats.atk * (spec.atkMult ?? 1)),
         def: stats.def,
         spd: stats.spd,
         gauge: 0,
@@ -209,7 +209,7 @@ function applyDamage(
     defender.side === 'ALLY' && state.defendActionsLeft > 0 && !ignoreDefendBuff ? 1.4 : 1.0;
   const effectiveDef = defender.def * defMorale.defMult * traitDefMod * defendMult * (1 - defIgnore);
 
-  const rawDamage = Math.max(1, Math.floor(effectiveAtk - effectiveDef * 0.65));
+  const rawDamage = Math.max(1, Math.floor(effectiveAtk - effectiveDef * 0.5));
   const variance = 0.92 + rng() * 0.16;
   const isCrit = rng() < 0.08 + bonusCrit;
   let finalDamage = Math.max(1, Math.round(rawDamage * variance * (isCrit ? 1.5 : 1.0)));

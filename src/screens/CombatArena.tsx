@@ -13,11 +13,13 @@ import {
 import { CombatLogDrawer, logColorClass } from '../components/CombatLogDrawer';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { moraleZone, rarityColor, rarityStars } from '../components/HeroCard';
+import { HeroPortrait } from '../components/HeroPortrait';
+import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { FLOOR_BY_NUMBER } from '../data/floors';
 import { resolveDialogue, type ResolvedDialogue } from '../engine/dialogueEngine';
 import { floorExpPerHero } from '../engine/stats';
 import { useGameStore } from '../store/useGameStore';
-import type { CombatUnitSnapshot, Hero } from '../types';
+import type { CombatUnitSnapshot, Hero, Role } from '../types';
 import { soundManager } from '../utils/soundManager';
 
 type TargetMode = null | 'FOCUS' | 'POTION';
@@ -355,7 +357,8 @@ export function CombatArena() {
         {actionQueue.map((u, i) => (
           <span
             key={u.id}
-            className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold ${
+            title={u.name}
+            className={`max-w-[140px] shrink-0 truncate rounded px-2 py-0.5 text-[11px] font-semibold sm:max-w-[190px] ${
               u.side === 'ALLY'
                 ? 'border border-sky-500/40 bg-sky-500/15 text-sky-200'
                 : u.role === 'BOSS'
@@ -481,6 +484,12 @@ export function CombatArena() {
               const pct = Math.max(0, Math.round((ally.currentHp / ally.maxHp) * 100));
               const zone = moraleZone(ally.morale);
               const heroMeta = heroById[ally.id];
+              const portraitHero = heroMeta ?? {
+                archetypeId: ally.archetypeId,
+                role: ally.role as Role,
+                rarity: ARCHETYPE_BY_ID[ally.archetypeId]?.baseRarity ?? 1,
+                name: ally.name,
+              };
               const selectable = targetMode === 'POTION' && ally.alive;
               const fx = fxMap[ally.id];
 
@@ -498,19 +507,34 @@ export function CombatArena() {
                         : 'border-slate-700/80 bg-[#0B0F19]'
                   } ${fx === 'hit' ? 'animate-hit' : fx === 'heal' ? 'animate-heal' : ''}`}
                 >
-                  <div className="flex items-center justify-between gap-1 text-xs">
-                    <span className="truncate font-bold text-slate-100">
-                      {ally.name}{' '}
-                      {heroMeta && (
-                        <span className={rarityColor(heroMeta.rarity)}>
-                          {rarityStars(heroMeta.rarity)}
+                  <div className="flex items-center gap-1.5 lg:gap-2">
+                    <HeroPortrait
+                      hero={portraitHero}
+                      size="xs"
+                      isDead={!ally.alive}
+                      className="lg:h-9 lg:w-9"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1 text-xs">
+                        <div className="flex min-w-0 flex-1 items-center gap-1">
+                          <span className="truncate font-bold text-slate-100" title={ally.name}>
+                            {ally.name}
+                          </span>
+                          {heroMeta && (
+                            <span className={`shrink-0 text-[10px] ${rarityColor(heroMeta.rarity)}`}>
+                              {rarityStars(heroMeta.rarity)}
+                            </span>
+                          )}
+                        </div>
+                        <span className="shrink-0 text-[10px] font-semibold text-slate-400">
+                          <span className="lg:hidden">[{roleShort(ally.role)}]</span>
+                          <span className="hidden lg:inline">[{ally.role}]</span>
                         </span>
-                      )}
-                    </span>
-                    <span className="shrink-0 text-[10px] font-semibold text-slate-400">
-                      <span className="lg:hidden">[{roleShort(ally.role)}]</span>
-                      <span className="hidden lg:inline">[{ally.role}]</span>
-                    </span>
+                      </div>
+                      <div className="truncate text-[10px] text-slate-400">
+                        {ARCHETYPE_BY_ID[ally.archetypeId]?.name ?? ally.archetypeId}
+                      </div>
+                    </div>
                   </div>
 
                   <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -600,11 +624,11 @@ export function CombatArena() {
           onClick={() => setLogDrawerOpen(true)}
           className="order-3 shrink-0 rounded-lg border border-[#C59B27]/50 bg-[#1B2230] px-3 py-1.5 text-left lg:hidden"
         >
-          <div className="flex items-center justify-between text-[10px] font-bold text-[#C59B27]">
-            <span>
+          <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-[#C59B27]">
+            <span className="min-w-0 truncate">
               {dialogue ? `${dialogue.speaker} [${dialogue.trait}]` : 'Dialog Reaktif'}
             </span>
-            <span className="text-slate-400">Tap untuk [LOG] ↑</span>
+            <span className="shrink-0 text-slate-400">Tap untuk [LOG] ↑</span>
           </div>
           <div className="truncate text-[11px] italic text-amber-100">
             {dialogue?.text ?? 'Ketuk untuk membuka riwayat Combat Log...'}
@@ -775,10 +799,28 @@ export function CombatArena() {
                 <div className="font-bold text-rose-300">
                   Hero Gugur Permanen ({fallenAllies.length}):
                 </div>
-                <ul className="mt-1 space-y-0.5 text-rose-200">
-                  {fallenAllies.map((u) => (
-                    <li key={u.id}>• {u.name} → dipindah ke Hall of the Fallen</li>
-                  ))}
+                <ul className="mt-1.5 space-y-1.5 text-rose-200">
+                  {fallenAllies.map((u) => {
+                    const heroMeta = heroById[u.id];
+                    const portraitHero = heroMeta ?? {
+                      archetypeId: u.archetypeId,
+                      role: u.role as Role,
+                      rarity: ARCHETYPE_BY_ID[u.archetypeId]?.baseRarity ?? 1,
+                      name: u.name,
+                    };
+                    return (
+                      <li key={u.id} className="flex items-center gap-2 break-words">
+                        <HeroPortrait hero={portraitHero} size="xs" isDead />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-semibold">{u.name}</span>{' '}
+                          <span className="text-rose-300/80">
+                            ({ARCHETYPE_BY_ID[u.archetypeId]?.name ?? u.archetypeId})
+                          </span>{' '}
+                          → dipindah ke Hall of the Fallen
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
