@@ -77,7 +77,8 @@ export const FLOORS: FloorDefinition[] = [
       { name: 'Iron Sentinel', enemyClass: 'BOSS', count: 1, mechanic: 'CRUSHING_SLAM' },
       { name: 'Archer', enemyClass: 'RANGED', count: 2 },
     ],
-    specialDesc: 'Every 3 boss actions: Crushing Slam (1.6x ATK + Stun 1 target action)',
+    specialDesc:
+      'Telegraph → Crushing Slam (55% Max HP + Stun). Aktifkan Formasi Bertahan untuk memangkas ke 18% Max HP, kebal Stun & buat Boss EXPOSED (+15% DMG)!',
   },
   {
     floor: 6,
@@ -137,7 +138,8 @@ export const FLOORS: FloorDefinition[] = [
       { name: 'Abyssal Warden', enemyClass: 'BOSS', count: 1, mechanic: 'WARDEN_PHASE2_AOE' },
       { name: 'Shade', enemyClass: 'RANGED', count: 2 },
     ],
-    specialDesc: 'Phase 2 (<50% HP): ATK +25% & AoE Dark Pulse every 3 boss actions',
+    specialDesc:
+      'Telegraph → Abyssal Pulse AoE (60% Max HP; 65% di Phase 2 <50% HP). Counter dengan Formasi Bertahan (18% Max HP & Boss EXPOSED +15% DMG)!',
   },
 ];
 

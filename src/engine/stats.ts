@@ -16,7 +16,8 @@ export const expToNextLevel = (lv: number): number => Math.floor(100 * Math.pow(
 
 export const floorExpPerHero = (floor: number, isFirstClear: boolean): number => {
   const base = Math.floor(150 * Math.pow(floor, 1.45));
-  return isFirstClear ? base : Math.floor(base * 0.6);
+  if (!isFirstClear) return Math.floor(base * 0.6);
+  return floor >= 4 && floor <= 9 ? Math.floor(base * 1.2) : base;
 };
 
 export function computeHeroStats(hero: Hero, arch: Archetype) {
@@ -46,28 +47,34 @@ export function totalCumulativeExp(level: number, currentExp: number): number {
 export const synthesisTransferExp = (tumbal: Hero): number =>
   50 * tumbal.rarity + Math.floor(0.6 * totalCumulativeExp(tumbal.level, tumbal.exp));
 
+export const TIER_2_FLOOR_START = 6;
+export const TIER_2_STAT_MULT = 1.46;
+export const BOSS_HP_MULT = 1.15;
+
 export function enemyScaling(floor: number, enemyClass: EnemyClass) {
   const scale = 1 + 0.34 * (floor - 1);
+  const tierMult = floor >= TIER_2_FLOOR_START ? TIER_2_STAT_MULT : 1.0;
+  const totalMult = scale * tierMult;
   if (enemyClass === 'BOSS') {
     return {
-      maxHp: Math.round(320 * scale),
-      atk: Math.round(30 * scale),
-      def: Math.round(13 * scale),
+      maxHp: Math.round(320 * BOSS_HP_MULT * totalMult),
+      atk: Math.round(30 * totalMult),
+      def: Math.round(13 * totalMult),
       spd: 11 + Math.floor(floor / 3),
     };
   }
   if (enemyClass === 'RANGED') {
     return {
-      maxHp: Math.round(55 * scale),
-      atk: Math.round(22 * scale),
-      def: Math.round(5 * scale),
+      maxHp: Math.round(55 * totalMult),
+      atk: Math.round(22 * totalMult),
+      def: Math.round(5 * totalMult),
       spd: 12 + Math.floor(floor / 2),
     };
   }
   return {
-    maxHp: Math.round(75 * scale),
-    atk: Math.round(18 * scale),
-    def: Math.round(7 * scale),
+    maxHp: Math.round(75 * totalMult),
+    atk: Math.round(18 * totalMult),
+    def: Math.round(7 * totalMult),
     spd: 9 + Math.floor(floor / 2),
   };
 }

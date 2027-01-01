@@ -327,6 +327,9 @@ function applyDamage(
   if (hasEquipmentEffect(defender, 'BULWARK_AGGRO')) {
     finalDamage = Math.max(1, Math.round(finalDamage * 0.9));
   }
+  if (attacker.side === 'ALLY' && (defender.exposedActionsLeft ?? 0) > 0) {
+    finalDamage = Math.max(1, Math.round(finalDamage * 1.15));
+  }
 
   defender.currentHp -= finalDamage;
   pushLog(
@@ -348,6 +351,29 @@ function applyDamage(
     defender.slowActionsLeft = 2;
   }
 
+  handleFatalCheck(state, defender, attacker.name, rng, proceduralTraits, attacker);
+  return finalDamage;
+}
+
+function applyPercentMaxHpDamage(
+  state: ActiveCombatState,
+  attacker: CombatUnitSnapshot,
+  defender: CombatUnitSnapshot,
+  pct: number,
+  skillName: string,
+  rng: () => number,
+  proceduralTraits?: Record<string, TraitDefinition>,
+  countered = false,
+): number {
+  const finalDamage = Math.max(1, Math.round(defender.maxHp * pct));
+  defender.currentHp -= finalDamage;
+  pushLog(
+    state,
+    countered
+      ? `${attacker.name} melancarkan ${skillName} ke ${defender.name}, ditahan Formasi Bertahan (${finalDamage} DMG)!`
+      : `${attacker.name} menghantam ${defender.name} dengan ${skillName} sebesar ${finalDamage} DMG (${Math.round(pct * 100)}% Max HP)!`,
+    'ATTACK',
+  );
   handleFatalCheck(state, defender, attacker.name, rng, proceduralTraits, attacker);
   return finalDamage;
 }
@@ -554,6 +580,12 @@ export function stepCombat(
         applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
       }
     }
+
+    for (const enemy of state.units) {
+      if (enemy.side === 'ENEMY' && enemy.alive && (enemy.exposedActionsLeft ?? 0) > 0) {
+        enemy.exposedActionsLeft = Math.max(0, (enemy.exposedActionsLeft ?? 0) - 1);
+      }
+    }
   } else if (livingAllies.length > 0) {
     // Enemy turn
     if (actor.enemyMechanic === 'ENEMY_HEAL') {
@@ -569,11 +601,102 @@ export function stepCombat(
       }
     }
 
-    if (actor.enemyMechanic === 'WARDEN_PHASE2_AOE' && actor.currentHp / actor.maxHp < 0.5 && actor.ownActions % 3 === 0) {
-      pushLog(state, `${actor.name} melepaskan Dark Pulse ke seluruh party!`, 'SYSTEM');
-      for (const ally of livingAllies) {
-        applyDamage(state, actor, ally, 0.85, rng, proceduralTraits);
+    const isTelegraphBoss =
+      actor.enemyMechanic === 'CRUSHING_SLAM' || actor.enemyMechanic === 'WARDEN_PHASE2_AOE';
+
+    if (isTelegraphBoss && actor.isCharging) {
+      actor.isCharging = false;
+      const defended = state.defendActionsLeft > 0;
+
+      if (actor.enemyMechanic === 'CRUSHING_SLAM') {
+        const target = pickWeightedAlly(livingAllies, rng);
+        if (defended) {
+          applyPercentMaxHpDamage(
+            state,
+            actor,
+            target,
+            0.18,
+            'Crushing Slam',
+            rng,
+            proceduralTraits,
+            true,
+          );
+          actor.exposedActionsLeft = 3;
+          pushLog(
+            state,
+            `Formasi Bertahan mematahkan Crushing Slam! ${actor.name} menjadi EXPOSED (+15% DMG diterima selama 3 aksi)!`,
+            'SYSTEM',
+          );
+        } else {
+          applyPercentMaxHpDamage(
+            state,
+            actor,
+            target,
+            0.55,
+            'Crushing Slam',
+            rng,
+            proceduralTraits,
+            false,
+          );
+          if (target.alive) {
+            target.stunActionsLeft = 1;
+            pushLog(state, `${target.name} terkena Stun akibat Crushing Slam!`, 'SYSTEM');
+          }
+        }
+      } else {
+        const isPhase2 = actor.currentHp / actor.maxHp < 0.5;
+        if (defended) {
+          pushLog(
+            state,
+            `Formasi Bertahan meredam Abyssal Pulse dari ${actor.name}!`,
+            'SYSTEM',
+          );
+          for (const ally of livingAllies) {
+            applyPercentMaxHpDamage(
+              state,
+              actor,
+              ally,
+              0.18,
+              'Abyssal Pulse',
+              rng,
+              proceduralTraits,
+              true,
+            );
+          }
+          actor.exposedActionsLeft = 3;
+          pushLog(
+            state,
+            `${actor.name} menjadi EXPOSED (+15% DMG diterima selama 3 aksi)!`,
+            'SYSTEM',
+          );
+        } else {
+          const pulsePct = isPhase2 ? 0.65 : 0.6;
+          pushLog(
+            state,
+            `${actor.name} melepaskan Abyssal Pulse (${Math.round(pulsePct * 100)}% Max HP) ke seluruh party!`,
+            'SYSTEM',
+          );
+          for (const ally of livingAllies) {
+            applyPercentMaxHpDamage(
+              state,
+              actor,
+              ally,
+              pulsePct,
+              'Abyssal Pulse',
+              rng,
+              proceduralTraits,
+              false,
+            );
+          }
+        }
       }
+    } else if (isTelegraphBoss && actor.ownActions % 3 === 2) {
+      actor.isCharging = true;
+      pushLog(
+        state,
+        `⚠️ ${actor.name} sedang mengumpulkan serangan mematikan! Aktifkan Formasi Bertahan!`,
+        'SYSTEM',
+      );
     } else if (actor.enemyMechanic === 'AOE_2_70PCT') {
       const pool = [...livingAllies];
       for (let i = 0; i < 2 && pool.length > 0; i++) {
@@ -583,13 +706,7 @@ export function stepCombat(
       }
     } else {
       const target = pickWeightedAlly(livingAllies, rng);
-      const isCrushingSlam =
-        actor.enemyMechanic === 'CRUSHING_SLAM' && actor.ownActions % 3 === 0;
-      applyDamage(state, actor, target, isCrushingSlam ? 1.6 : 1.0, rng, proceduralTraits);
-      if (isCrushingSlam && target.alive) {
-        target.stunActionsLeft = 1;
-        pushLog(state, `${target.name} terkena Stun akibat Crushing Slam!`, 'SYSTEM');
-      }
+      applyDamage(state, actor, target, 1.0, rng, proceduralTraits);
       if (actor.enemyMechanic === 'POISON' && target.alive) {
         target.poisonActionsLeft = 2;
       }

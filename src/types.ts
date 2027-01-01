@@ -129,6 +129,8 @@ export interface CombatUnitSnapshot {
   killsInCombat?: number;
   enemyMechanic?: EnemyMechanic;
   equipmentEffects?: EquipmentEffect[];
+  isCharging?: boolean;
+  exposedActionsLeft?: number;
 }
 
 export interface CombatLogEntry {

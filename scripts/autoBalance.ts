@@ -1,8 +1,11 @@
 import { ARCHETYPE_BY_ID } from '../src/data/archetypes';
+import { EXPEDITION_BY_ID, rollExpeditionDrop } from '../src/data/expeditions';
 import { FLOOR_BY_NUMBER } from '../src/data/floors';
 import {
   initCombatState,
+  initExpeditionCombatState,
   issueMasterCommand,
+  rollFallenEquipmentFates,
   stepCombat,
 } from '../src/engine/combatEngine';
 import {
@@ -27,6 +30,7 @@ import { synthesizeHeroes } from '../src/engine/synthesis';
 import {
   INITIAL_GAME_STATE,
   type ActiveCombatState,
+  type EquipmentItem,
   type GameState,
   type Hero,
 } from '../src/types';
@@ -52,6 +56,7 @@ function createInitialState(): GameState {
     activeRoster: [],
     partyIds: [],
     fallenRoster: [],
+    inventory: [],
     activeCombatState: null,
     proceduralTraits: {},
     settings: { ...INITIAL_GAME_STATE.settings },
@@ -110,6 +115,114 @@ function getPartyHeroes(state: GameState): Hero[] {
   return state.partyIds
     .map((id) => byId.get(id))
     .filter((h): h is Hero => Boolean(h && h.status === 'ALIVE'));
+}
+
+function equipmentScoreForHero(item: EquipmentItem, role: Hero['role']): number {
+  let score =
+    item.tier * 120 +
+    item.bonusAtk * 4 +
+    item.bonusHp * 0.6 +
+    item.bonusDef * 3.5 +
+    item.bonusSpd * 8;
+
+  if (item.effect === 'BULWARK_AGGRO') {
+    score += role === 'TANK' ? 80 : -25;
+  } else if (item.effect === 'ARMOR_PIERCE_25' || item.effect === 'VAMPIRIC_10') {
+    score += role === 'WARRIOR' || role === 'RANGER' || role === 'MAGE' ? 40 : 10;
+  } else if (item.effect === 'PLAGUE_WARD_60') {
+    score += 25;
+  }
+  return score;
+}
+
+function equipBestGear(state: GameState): GameState {
+  const partySet = new Set(state.partyIds);
+  const weapons: EquipmentItem[] = [];
+  const armors: EquipmentItem[] = [];
+
+  for (const item of state.inventory ?? []) {
+    if (item.slot === 'WEAPON') weapons.push(item);
+    else armors.push(item);
+  }
+
+  // Strip all gear from activeRoster into pool so active party always gets optimal loadout
+  const strippedRoster = state.activeRoster.map((hero) => {
+    if (hero.equipment?.weapon) weapons.push(hero.equipment.weapon);
+    if (hero.equipment?.armor) armors.push(hero.equipment.armor);
+    return {
+      ...hero,
+      equipment: undefined,
+    };
+  });
+
+  // Assign best weapons (prioritize DPS/Warrior/Healer over Tank)
+  const weaponPriority = strippedRoster
+    .filter((h) => h.status === 'ALIVE' && partySet.has(h.id))
+    .sort((a, b) => {
+      const rank = (r: Hero['role']) => (r === 'TANK' ? 3 : r === 'HEALER' ? 2 : 1);
+      return rank(a.role) - rank(b.role) || b.rarity - a.rarity || b.level - a.level;
+    });
+
+  const assignedWeapon = new Map<string, EquipmentItem>();
+  for (const hero of weaponPriority) {
+    if (weapons.length === 0) break;
+    weapons.sort(
+      (a, b) => equipmentScoreForHero(b, hero.role) - equipmentScoreForHero(a, hero.role),
+    );
+    assignedWeapon.set(hero.id, weapons.shift()!);
+  }
+
+  // Assign best armors (prioritize Tank first, then Healer, then DPS)
+  const armorPriority = strippedRoster
+    .filter((h) => h.status === 'ALIVE' && partySet.has(h.id))
+    .sort((a, b) => {
+      const rank = (r: Hero['role']) => (r === 'TANK' ? 1 : r === 'HEALER' ? 2 : 3);
+      return rank(a.role) - rank(b.role) || b.rarity - a.rarity || b.level - a.level;
+    });
+
+  const assignedArmor = new Map<string, EquipmentItem>();
+  for (const hero of armorPriority) {
+    if (armors.length === 0) break;
+    armors.sort(
+      (a, b) => equipmentScoreForHero(b, hero.role) - equipmentScoreForHero(a, hero.role),
+    );
+    assignedArmor.set(hero.id, armors.shift()!);
+  }
+
+  const nextRoster = strippedRoster.map((hero) => {
+    const weapon = assignedWeapon.get(hero.id);
+    const armor = assignedArmor.get(hero.id);
+    const updated: Hero =
+      weapon || armor ? { ...hero, equipment: { weapon, armor } } : hero;
+    const arch = ARCHETYPE_BY_ID[updated.archetypeId];
+    if (arch) {
+      const { maxHp } = computeHeroStats(updated, arch);
+      return { ...updated, currentHp: Math.min(maxHp, updated.currentHp) };
+    }
+    return updated;
+  });
+
+  // Salvage excess low-tier unequipped items if inventory grows large
+  const leftover = [...weapons, ...armors];
+  let salvageGold = 0;
+  const keptInventory: EquipmentItem[] = [];
+  for (const item of leftover) {
+    if (keptInventory.length < 4) {
+      keptInventory.push(item);
+    } else {
+      salvageGold += item.sellGold;
+    }
+  }
+
+  return {
+    ...state,
+    resources: {
+      ...state.resources,
+      gold: state.resources.gold + salvageGold,
+    },
+    activeRoster: nextRoster,
+    inventory: keptInventory,
+  };
 }
 
 function restAtDorm(state: GameState): GameState {
@@ -204,7 +317,6 @@ function tryPromoteOrSynthesize(
   // 2. Level-up Synthesis if underleveled or roster needs free slots for 5x Summon
   if (!needLevels && !freeSlotPressure) return { state, didSynth: false };
 
-  // Keep a small reserve if not under slot pressure, or feed low-rarity fodders
   const expendable = fodders.filter((f) => f.rarity <= 2);
   if (expendable.length === 0) return { state, didSynth: false };
 
@@ -227,20 +339,20 @@ function tryPromoteOrSynthesize(
   return { state, didSynth: false };
 }
 
-function runCombatFloor(
+interface RunCounters {
+  expeditionRuns: number;
+  equipmentDropped: number;
+  equipmentLost: number;
+}
+
+function executeCombatLoop(
+  initialCombat: ActiveCombatState,
   state: GameState,
-  floor: number,
   rng: () => number,
-  deathsByFloor: number[],
-): GameState {
-  const party = getPartyHeroes(state);
-  if (party.length === 0) return state;
-
-  const isFirstClear = floor > state.highestFloorCleared;
-  const nextDay = state.dayCount + 1;
-  let combat: ActiveCombatState = initCombatState(floor, party, isFirstClear);
-
+): ActiveCombatState {
+  let combat = initialCombat;
   let steps = 0;
+
   while (combat.status === 'ONGOING' && steps < MAX_COMBAT_STEPS) {
     steps += 1;
 
@@ -259,13 +371,30 @@ function runCombatFloor(
     }
 
     // Other Master Commands (respect cooldown)
-    if (combat.commandCooldownActionsLeft === 0 && livingAllies.length > 0 && livingEnemies.length > 0) {
+    if (
+      combat.commandCooldownActionsLeft === 0 &&
+      livingAllies.length > 0 &&
+      livingEnemies.length > 0
+    ) {
       let commandIssued = false;
+      const isBossFight = livingEnemies.some((e) => e.role === 'BOSS');
+      const bossCharging = livingEnemies.some((e) => e.isCharging);
 
-      // Lempar Potion if any living hero < 40% HP and CP >= 2
-      if (combat.cp >= 2) {
+      // Priority 1: Counter Boss Telegraph with Formasi Bertahan immediately!
+      if (bossCharging && combat.defendActionsLeft === 0 && combat.cp >= 1) {
+        const cmd = issueMasterCommand(combat, { type: 'DEFEND' }, rng, state.proceduralTraits);
+        if (cmd.ok) {
+          combat = cmd.state;
+          commandIssued = true;
+        }
+      }
+
+      // Priority 2: Lempar Potion if any living hero < 40% HP and CP >= 2
+      // During boss fights, conserve 1 CP unless CP === 3 or hero is critically low (<30%)
+      if (!commandIssued && combat.cp >= 2) {
+        const hpThreshold = isBossFight && combat.cp < 3 ? 0.3 : 0.4;
         const criticalAlly = [...livingAllies]
-          .filter((a) => a.currentHp / a.maxHp < 0.4)
+          .filter((a) => a.currentHp / a.maxHp < hpThreshold)
           .sort((a, b) => a.currentHp / a.maxHp - b.currentHp / b.maxHp)[0];
         if (criticalAlly) {
           const cmd = issueMasterCommand(
@@ -281,20 +410,9 @@ function runCombatFloor(
         }
       }
 
-      // Formasi Bertahan during Boss fight
-      if (!commandIssued && combat.cp >= 1 && combat.defendActionsLeft === 0) {
-        const isBossFight = livingEnemies.some((e) => e.role === 'BOSS');
-        if (isBossFight) {
-          const cmd = issueMasterCommand(combat, { type: 'DEFEND' }, rng, state.proceduralTraits);
-          if (cmd.ok) {
-            combat = cmd.state;
-            commandIssued = true;
-          }
-        }
-      }
-
-      // Fokus Serang on Enemy Healer or Boss
-      if (!commandIssued && combat.cp >= 1 && combat.focusActionsLeft === 0) {
+      // Priority 3: Fokus Serang on Enemy Healer or Boss (conserve 1 CP in boss fights for Telegraph)
+      const minCpForFocus = isBossFight ? 2 : 1;
+      if (!commandIssued && combat.cp >= minCpForFocus && combat.focusActionsLeft === 0) {
         const priorityTarget =
           livingEnemies.find((e) => e.enemyMechanic === 'ENEMY_HEAL') ??
           livingEnemies.find((e) => e.role === 'BOSS');
@@ -317,16 +435,37 @@ function runCombatFloor(
     }
   }
 
-  // Resolve combat (mirrors useGameStore.resolveCombat)
-  const floorDef = FLOOR_BY_NUMBER[floor];
+  return combat;
+}
+
+function resolveCombatIntoState(
+  state: GameState,
+  combat: ActiveCombatState,
+  rng: () => number,
+  deathsByFloor: number[],
+  counters: RunCounters,
+): GameState {
+  const nextDay = state.dayCount + 1;
+  const expeditionZone = combat.expeditionZoneId
+    ? EXPEDITION_BY_ID[combat.expeditionZoneId]
+    : undefined;
+  const floorDef = FLOOR_BY_NUMBER[combat.floor];
   const isVictory = combat.status === 'VICTORY';
+
   const goldGained = isVictory
-    ? isFirstClear
-      ? floorDef.firstClearGold
-      : Math.floor(floorDef.firstClearGold * 0.3)
+    ? expeditionZone
+      ? expeditionZone.goldReward
+      : combat.isFirstClear
+        ? floorDef.firstClearGold
+        : Math.floor(floorDef.firstClearGold * 0.3)
     : 0;
-  const gemsGained = isVictory && isFirstClear ? floorDef.firstClearGems : 0;
-  const baseExp = isVictory ? floorExpPerHero(floor, isFirstClear) : 0;
+  const gemsGained =
+    !expeditionZone && isVictory && combat.isFirstClear ? floorDef.firstClearGems : 0;
+  const baseExp = isVictory
+    ? expeditionZone
+      ? expeditionZone.expPerHero
+      : floorExpPerHero(combat.floor, combat.isFirstClear)
+    : 0;
 
   const allyUnitMap = new Map(
     combat.units.filter((u) => u.side === 'ALLY').map((u) => [u.id, u]),
@@ -343,16 +482,19 @@ function runCombatFloor(
     }
 
     if (!unit.alive || unit.currentHp <= 0) {
-      deathsByFloor[floor] += 1;
+      if (!expeditionZone) {
+        deathsByFloor[combat.floor] += 1;
+      }
       newlyFallen.push({
         ...hero,
         currentHp: 0,
         morale: 0,
         status: 'DEAD',
         deathInfo: {
-          floor,
-          killedBy: `Musuh Lantai ${floor}`,
+          floor: combat.floor,
+          killedBy: expeditionZone ? expeditionZone.name : `Musuh Lantai ${combat.floor}`,
           day: nextDay,
+          locationLabel: expeditionZone ? expeditionZone.name : undefined,
         },
       });
       continue;
@@ -382,12 +524,35 @@ function runCombatFloor(
     nextActiveRoster.push(updated);
   }
 
+  // Permadeath 30% Equipment Loss roll
+  const fates = rollFallenEquipmentFates(newlyFallen, rng);
+  const savedItems = fates.filter((f) => f.status === 'SAVED').map((f) => f.item);
+  const lostCount = fates.filter((f) => f.status === 'LOST').length;
+  counters.equipmentLost += lostCount;
+
+  // Expedition loot roll
+  let droppedItem: EquipmentItem | null = null;
+  if (expeditionZone && isVictory) {
+    droppedItem = rollExpeditionDrop(expeditionZone, rng);
+    if (droppedItem) {
+      counters.equipmentDropped += 1;
+    }
+  }
+
+  const nextInventory: EquipmentItem[] = [
+    ...(state.inventory ?? []),
+    ...savedItems,
+    ...(droppedItem ? [droppedItem] : []),
+  ];
+
   const fallenIdSet = new Set(newlyFallen.map((h) => h.id));
   const nextPartyIds = state.partyIds.filter((id) => !fallenIdSet.has(id));
-  const nextHighestFloor = isVictory
-    ? Math.max(state.highestFloorCleared, floor)
-    : state.highestFloorCleared;
-  const voucherGranted = isVictory && isFirstClear && floor === 5;
+  const nextHighestFloor =
+    !expeditionZone && isVictory
+      ? Math.max(state.highestFloorCleared, combat.floor)
+      : state.highestFloorCleared;
+  const voucherGranted =
+    !expeditionZone && isVictory && combat.isFirstClear && combat.floor === 5;
 
   return {
     ...state,
@@ -402,8 +567,50 @@ function runCombatFloor(
     activeRoster: nextActiveRoster,
     partyIds: nextPartyIds,
     fallenRoster: [...state.fallenRoster, ...newlyFallen],
+    inventory: nextInventory,
     activeCombatState: null,
   };
+}
+
+function runCombatFloor(
+  state: GameState,
+  floor: number,
+  rng: () => number,
+  deathsByFloor: number[],
+  counters: RunCounters,
+): GameState {
+  const party = getPartyHeroes(state);
+  if (party.length === 0) return state;
+
+  const isFirstClear = floor > state.highestFloorCleared;
+  const initialCombat = initCombatState(floor, party, isFirstClear);
+  const finished = executeCombatLoop(initialCombat, state, rng);
+  return resolveCombatIntoState(state, finished, rng, deathsByFloor, counters);
+}
+
+function runExpeditionZone(
+  state: GameState,
+  zoneId: string,
+  rng: () => number,
+  deathsByFloor: number[],
+  counters: RunCounters,
+): GameState {
+  const party = getPartyHeroes(state);
+  if (party.length === 0) return state;
+
+  counters.expeditionRuns += 1;
+  const initialCombat = initExpeditionCombatState(zoneId, party);
+  const finished = executeCombatLoop(initialCombat, state, rng);
+  return resolveCombatIntoState(state, finished, rng, deathsByFloor, counters);
+}
+
+function countPartyGear(party: Hero[], minTier: 1 | 2 | 3): number {
+  let count = 0;
+  for (const h of party) {
+    if (h.equipment?.weapon && h.equipment.weapon.tier >= minTier) count += 1;
+    if (h.equipment?.armor && h.equipment.armor.tier >= minTier) count += 1;
+  }
+  return count;
 }
 
 interface RunResult {
@@ -413,11 +620,19 @@ interface RunResult {
   fallenCount: number;
   usedEmergencyRecruit: boolean;
   stuckTimeout: boolean;
+  expeditionRuns: number;
+  equipmentDropped: number;
+  equipmentLost: number;
 }
 
 function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
   let state = createInitialState();
   let usedEmergencyRecruit = false;
+  const counters: RunCounters = {
+    expeditionRuns: 0,
+    equipmentDropped: 0,
+    equipmentLost: 0,
+  };
 
   while (state.highestFloorCleared < 10 && state.dayCount < MAX_DAYS) {
     // 1. Summon / Emergency Recruit
@@ -434,7 +649,6 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
             continue;
           }
         } else {
-          // Try freeing slots via synthesis before 5x summon
           state = { ...state, partyIds: selectBestParty(state.activeRoster) };
           const synth = tryPromoteOrSynthesize(state, false, true);
           if (synth.didSynth) {
@@ -466,8 +680,9 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
 
     if (state.activeRoster.length === 0) break;
 
-    // 2. Assemble best 4-hero party
+    // 2. Assemble best 4-hero party & equip best gear from inventory
     state = { ...state, partyIds: selectBestParty(state.activeRoster) };
+    state = equipBestGear(state);
 
     // 3. Dorm check (if any party hero injured or avg party morale < 65)
     const checkAndRest = (s: GameState): GameState => {
@@ -499,6 +714,7 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
       if (!synth.didSynth) break;
       state = synth.state;
       state = { ...state, partyIds: selectBestParty(state.activeRoster) };
+      state = equipBestGear(state);
     }
 
     // Re-check Dorm if synthesis lowered morale below 65
@@ -510,11 +726,67 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
       .filter((h) => h.level < MAX_LEVEL[h.rarity])
       .sort((a, b) => a.level - b.level || b.rarity - a.rarity);
 
-    // 5. Choose +1 Day action: Training, Safe Re-run, or Push Next Floor
+    const t1GearCount = countPartyGear(party, 1);
+    const t2GearCount = countPartyGear(party, 2);
+    const t3GearCount = countPartyGear(party, 3);
+    const hasTimeForGrind = state.dayCount < MAX_DAYS - 8;
+
+    // 5. Choose +1 Day action: Reruntuhan Luar (Gear & EXP), Training, Safe Re-run, or Push Next Floor
+    if (hasTimeForGrind) {
+      // Pre-F5: farm Zona I briefly for starter Tier 1 gear
+      if (
+        nextFloor >= 3 &&
+        nextFloor <= 5 &&
+        t1GearCount < 2 &&
+        avgLevel >= 2 &&
+        counters.expeditionRuns < 2
+      ) {
+        state = runExpeditionZone(state, 'outer_outskirts', rng, deathsByFloor, counters);
+        continue;
+      }
+
+      // Entering Tier II (F6-F8): farm Zona II for basic Tier 2 Steel gear
+      if (
+        state.highestFloorCleared >= 5 &&
+        nextFloor >= 6 &&
+        nextFloor <= 8 &&
+        t2GearCount < 3 &&
+        avgLevel >= 9 &&
+        counters.expeditionRuns < 6
+      ) {
+        state = runExpeditionZone(state, 'abandoned_armory', rng, deathsByFloor, counters);
+        continue;
+      }
+
+      // Approaching F9-F10: farm Zona III briefly for Tier 3 Abyssal gear
+      if (
+        state.highestFloorCleared >= 8 &&
+        nextFloor >= 9 &&
+        t3GearCount < 2 &&
+        avgLevel >= 15 &&
+        counters.expeditionRuns < 10
+      ) {
+        state = runExpeditionZone(state, 'abyssal_rift', rng, deathsByFloor, counters);
+        continue;
+      }
+    }
+
     if (avgLevel < targetLevel && trainableParty.length > 0) {
       const lowestHero = trainableParty[0];
       const trainCost = 50 * lowestHero.level;
       const dormReserve = state.dormFreeVoucher ? 0 : 110;
+
+      // Prefer Reruntuhan Luar up to a capped grind budget so the bot pushes the Spire promptly
+      if (hasTimeForGrind && counters.expeditionRuns < 14) {
+        if (state.highestFloorCleared >= 8 && avgLevel >= 15) {
+          state = runExpeditionZone(state, 'abyssal_rift', rng, deathsByFloor, counters);
+          continue;
+        }
+        if (state.highestFloorCleared >= 5 && avgLevel >= 9) {
+          state = runExpeditionZone(state, 'abandoned_armory', rng, deathsByFloor, counters);
+          continue;
+        }
+      }
 
       if (state.resources.gold >= trainCost + dormReserve) {
         const trained = trainHero(state, lowestHero.id);
@@ -524,17 +796,24 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
         }
       }
 
-      // If cannot train (or conserving gold), re-run highest safe cleared floor
+      // If cannot train (or conserving gold), run Zone I (if under cap) or safe cleared floor
       if (state.highestFloorCleared >= 1) {
+        if (
+          state.highestFloorCleared <= 4 &&
+          avgLevel >= 2 &&
+          counters.expeditionRuns < 4
+        ) {
+          state = runExpeditionZone(state, 'outer_outskirts', rng, deathsByFloor, counters);
+          continue;
+        }
         const safeFloor =
           avgLevel >= FLOOR_BY_NUMBER[state.highestFloorCleared].recLevel[0] - 1
             ? state.highestFloorCleared
             : Math.max(1, state.highestFloorCleared - 1);
-        state = runCombatFloor(state, safeFloor, rng, deathsByFloor);
+        state = runCombatFloor(state, safeFloor, rng, deathsByFloor, counters);
         continue;
       }
 
-      // Fallback on Floor 1 if gold is sufficient without reserve
       if (state.resources.gold >= trainCost) {
         const trained = trainHero(state, lowestHero.id);
         if (trained) {
@@ -545,7 +824,7 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
     }
 
     // Push next floor!
-    state = runCombatFloor(state, nextFloor, rng, deathsByFloor);
+    state = runCombatFloor(state, nextFloor, rng, deathsByFloor, counters);
   }
 
   const clearedF10 = state.highestFloorCleared >= 10;
@@ -556,6 +835,9 @@ function simulateRun(rng: () => number, deathsByFloor: number[]): RunResult {
     fallenCount: state.fallenRoster.length,
     usedEmergencyRecruit,
     stuckTimeout: !clearedF10 && state.dayCount >= MAX_DAYS,
+    expeditionRuns: counters.expeditionRuns,
+    equipmentDropped: counters.equipmentDropped,
+    equipmentLost: counters.equipmentLost,
   };
 }
 
@@ -587,6 +869,10 @@ function main() {
 
   const f10ClearDays = results.filter((r) => r.clearedF10).map((r) => r.dayCount);
   const avgFallen = results.reduce((sum, r) => sum + r.fallenCount, 0) / TOTAL_RUNS;
+  const avgExpeditionRuns = results.reduce((sum, r) => sum + r.expeditionRuns, 0) / TOTAL_RUNS;
+  const avgEquipmentDropped =
+    results.reduce((sum, r) => sum + r.equipmentDropped, 0) / TOTAL_RUNS;
+  const avgEquipmentLost = results.reduce((sum, r) => sum + r.equipmentLost, 0) / TOTAL_RUNS;
   const emergencyCount = results.filter((r) => r.usedEmergencyRecruit).length;
   const stuckCount = results.filter((r) => r.stuckTimeout).length;
 
@@ -598,7 +884,9 @@ function main() {
   }
 
   console.log('======================================================================');
-  console.log(`  MASTER'S SPIRE — AUTO-BALANCE SIMULATION (${TOTAL_RUNS} RUNS | ${elapsedMs}ms)`);
+  console.log(
+    `  MASTER'S SPIRE v1.1 — AUTO-BALANCE SIMULATION (${TOTAL_RUNS} RUNS | ${elapsedMs}ms)`,
+  );
   console.log('======================================================================');
   console.log('');
   console.log('Floor | Area                       | Clear Rate | Cleared | Hero Deaths');
@@ -633,6 +921,9 @@ function main() {
     console.log('F10 Clear Days (Target 25-45) : N/A (0 runs cleared F10)');
   }
   console.log(`Avg Permadeath / Run          : ${avgFallen.toFixed(2)} heroes`);
+  console.log(`Avg Reruntuhan Runs / Run     : ${avgExpeditionRuns.toFixed(2)} runs`);
+  console.log(`Avg Equipment Dropped / Run   : ${avgEquipmentDropped.toFixed(2)} items`);
+  console.log(`Avg Equipment Lost on Death   : ${avgEquipmentLost.toFixed(2)} items`);
   console.log(
     `Emergency Recruit Triggered   : ${emergencyCount}/${TOTAL_RUNS} runs (${((emergencyCount / TOTAL_RUNS) * 100).toFixed(1)}%)`,
   );

@@ -422,6 +422,8 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
   const canFocus = isOngoing && combat.cp >= 1 && cdLeft === 0 && aliveEnemies.length > 0;
   const canDefend = isOngoing && combat.cp >= 1 && cdLeft === 0;
   const canPotion = isOngoing && combat.cp >= 2 && cdLeft === 0 && aliveAllies.length > 0;
+  const chargingBoss = aliveEnemies.find((e) => e.isCharging);
+  const highlightDefend = Boolean(isOngoing && chargingBoss && combat.defendActionsLeft === 0);
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#0B0F19] text-slate-100">
@@ -523,6 +525,15 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
         ))}
       </div>
 
+      {/* BOSS TELEGRAPH WARNING BANNER */}
+      {isOngoing && chargingBoss && (
+        <div className="flex shrink-0 animate-pulse items-center justify-center gap-2 border-y border-rose-500/80 bg-[#A61C3C]/35 px-3 py-1.5 text-center text-xs font-extrabold tracking-wide text-rose-100 shadow-[0_0_16px_rgba(166,28,60,0.45)] lg:px-5">
+          <span>
+            ⚠️ {chargingBoss.name} sedang mengumpulkan serangan mematikan! Aktifkan Formasi Bertahan!
+          </span>
+        </div>
+      )}
+
       {/* TARGETING MODE BANNER */}
       {(targetMode || cmdError) && (
         <div
@@ -569,6 +580,8 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
               const isFocused =
                 combat.focusActionsLeft > 0 && combat.focusTargetEnemyId === enemy.id;
               const isBoss = enemy.role === 'BOSS';
+              const isCharging = enemy.alive && Boolean(enemy.isCharging);
+              const exposedLeft = enemy.alive ? (enemy.exposedActionsLeft ?? 0) : 0;
               const selectable = targetMode === 'FOCUS' && enemy.alive;
               const fx = fxMap[enemy.id];
               const unitIndicators = indicators[enemy.id];
@@ -586,11 +599,13 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                       ? 'border-slate-800 bg-[#0B0F19]/60 opacity-45'
                       : selectable
                         ? 'cursor-pointer border-[#C59B27] bg-[#C59B27]/15 ring-1 ring-[#C59B27]'
-                        : isFocused
-                          ? 'border-[#C59B27] bg-[#C59B27]/10 ring-1 ring-[#C59B27]/80'
-                          : isBoss
-                            ? 'border-[#A61C3C]/70 bg-[#0B0F19]'
-                            : 'border-slate-700/80 bg-[#0B0F19]'
+                        : isCharging
+                          ? 'border-rose-500 bg-[#A61C3C]/20 ring-1 ring-rose-500/80'
+                          : isFocused
+                            ? 'border-[#C59B27] bg-[#C59B27]/10 ring-1 ring-[#C59B27]/80'
+                            : isBoss
+                              ? 'border-[#A61C3C]/70 bg-[#0B0F19]'
+                              : 'border-slate-700/80 bg-[#0B0F19]'
                   } ${unitFxClass(fx)}`}
                 >
                   {unitIndicators && unitIndicators.length > 0 && (
@@ -632,7 +647,7 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                           style={{ width: `${enemy.alive ? pct : 0}%` }}
                         />
                       </div>
-                      <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
                         <span
                           className={`truncate ${isFocused ? 'font-bold text-[#C59B27]' : ''}`}
                         >
@@ -642,11 +657,23 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                               ? enemy.enemyMechanic.replaceAll('_', ' ')
                               : enemy.role}
                         </span>
-                        {enemy.slowActionsLeft > 0 && (
-                          <span className="shrink-0 text-sky-400">
-                            SLOW ({enemy.slowActionsLeft})
-                          </span>
-                        )}
+                        <div className="flex shrink-0 items-center gap-1">
+                          {isCharging && (
+                            <span className="animate-pulse rounded bg-[#A61C3C] px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-white">
+                              CHARGING
+                            </span>
+                          )}
+                          {exposedLeft > 0 && (
+                            <span className="rounded border border-[#C59B27] bg-[#C59B27]/25 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-[#C59B27]">
+                              EXPOSED +15% ({exposedLeft})
+                            </span>
+                          )}
+                          {enemy.slowActionsLeft > 0 && (
+                            <span className="text-sky-400">
+                              SLOW ({enemy.slowActionsLeft})
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -883,12 +910,18 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
             type="button"
             disabled={!canDefend}
             onClick={() => runCommand({ type: 'DEFEND' })}
-            className="flex min-h-[44px] flex-col items-center justify-center rounded border border-indigo-400/60 bg-indigo-500/15 px-2 py-1 text-xs font-bold text-indigo-200 transition hover:bg-indigo-500/25 disabled:cursor-not-allowed disabled:opacity-35"
+            className={`flex min-h-[44px] flex-col items-center justify-center rounded border px-2 py-1 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-35 ${
+              highlightDefend
+                ? 'animate-pulse border-amber-400 bg-amber-500/25 text-amber-200 ring-2 ring-amber-400/80 shadow-[0_0_14px_rgba(251,191,36,0.45)] hover:bg-amber-500/35'
+                : 'border-indigo-400/60 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25'
+            }`}
           >
             <span className="flex items-center gap-1">
               <Shield className="h-3.5 w-3.5" /> BERTAHAN (1 CP)
             </span>
-            <span className="text-[10px] font-normal opacity-80">DEF +40% • 8 Aksi</span>
+            <span className="text-[10px] font-normal opacity-80">
+              {highlightDefend ? 'COUNTER BOSS! • 8 Aksi' : 'DEF +40% • 8 Aksi'}
+            </span>
           </button>
 
           <button

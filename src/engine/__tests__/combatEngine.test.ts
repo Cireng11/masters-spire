@@ -168,4 +168,119 @@ describe('combatEngine', () => {
     expect(getEnemyAggroWeight(makeUnit({ archetypeId: 'footman', role: 'WARRIOR' }))).toBe(25);
     expect(getEnemyAggroWeight(makeUnit({ archetypeId: 'field_medic', role: 'HEALER' }))).toBe(10);
   });
+
+  it('telegraphs Iron Sentinel Crushing Slam: 55% Max HP + Stun undefended, 18% Max HP + Stun immune + EXPOSED (3 actions, +15% DMG) when defended', () => {
+    // 1. Undefended path (defendActionsLeft === 0)
+    const allyUndef = makeUnit({
+      id: 'a0',
+      side: 'ALLY',
+      maxHp: 1000,
+      currentHp: 1000,
+      def: 999, // High DEF must be bypassed by % Max HP ultimate
+      gauge: 0,
+    });
+    const bossUndef = makeUnit({
+      id: 'b0',
+      side: 'ENEMY',
+      name: 'Iron Sentinel',
+      role: 'BOSS',
+      enemyMechanic: 'CRUSHING_SLAM',
+      maxHp: 2000,
+      currentHp: 2000,
+      atk: 50,
+      def: 10,
+      ownActions: 1, // Next action is #2 -> Telegraph!
+      gauge: 100,
+    });
+
+    let state = makeCombat([allyUndef, bossUndef], { defendActionsLeft: 0 });
+    state = stepCombat(state, () => 0.5);
+    expect(state.units.find((u) => u.id === 'b0')!.isCharging).toBe(true);
+    expect(state.units.find((u) => u.id === 'a0')!.currentHp).toBe(1000);
+
+    // Action #3 -> Execute Crushing Slam (undefended)
+    state.units.find((u) => u.id === 'b0')!.gauge = 100;
+    state = stepCombat(state, () => 0.5);
+    const bossAfterUndef = state.units.find((u) => u.id === 'b0')!;
+    const allyAfterUndef = state.units.find((u) => u.id === 'a0')!;
+    expect(bossAfterUndef.isCharging).toBe(false);
+    expect(bossAfterUndef.exposedActionsLeft ?? 0).toBe(0);
+    expect(allyAfterUndef.currentHp).toBe(450); // 1000 - 55% (550)
+    expect(allyAfterUndef.stunActionsLeft).toBe(1);
+
+    // 2. Defended path (defendActionsLeft > 0)
+    const allyDef = makeUnit({
+      id: 'a0',
+      side: 'ALLY',
+      maxHp: 1000,
+      currentHp: 1000,
+      atk: 100,
+      def: 10,
+      gauge: 0,
+    });
+    const bossDef = makeUnit({
+      id: 'b0',
+      side: 'ENEMY',
+      name: 'Iron Sentinel',
+      role: 'BOSS',
+      enemyMechanic: 'CRUSHING_SLAM',
+      maxHp: 2000,
+      currentHp: 2000,
+      atk: 50,
+      def: 20,
+      ownActions: 2,
+      isCharging: true,
+      gauge: 100,
+    });
+
+    let defState = makeCombat([allyDef, bossDef], { defendActionsLeft: 6 });
+    defState = stepCombat(defState, () => 0.5);
+    const bossAfterDef = defState.units.find((u) => u.id === 'b0')!;
+    const allyAfterDef = defState.units.find((u) => u.id === 'a0')!;
+    expect(bossAfterDef.isCharging).toBe(false);
+    expect(allyAfterDef.currentHp).toBe(820); // 1000 - 18% (180)
+    expect(allyAfterDef.stunActionsLeft).toBe(0); // Stun immune!
+    expect(bossAfterDef.exposedActionsLeft).toBe(3);
+
+    // Verify EXPOSED grants +15% damage from ally attacks and decrements per ally action
+    // Normal damage: atk 100 - def 20 * 0.5 = 90; variance at rng=0.5 is 1.00; exposed = Math.round(90 * 1.15) = 103
+    defState.units.find((u) => u.id === 'a0')!.gauge = 100;
+    defState = stepCombat(defState, () => 0.5);
+    const bossAfterHit = defState.units.find((u) => u.id === 'b0')!;
+    expect(2000 - bossAfterHit.currentHp).toBe(Math.round(90 * 1.15));
+    expect(bossAfterHit.exposedActionsLeft).toBe(2);
+  });
+
+  it('telegraphs Abyssal Warden Abyssal Pulse AoE: 60% (65% Phase 2) undefended vs 18% + EXPOSED when defended', () => {
+    const a0 = makeUnit({ id: 'a0', side: 'ALLY', slotIndex: 0, maxHp: 1000, currentHp: 1000, gauge: 0 });
+    const a1 = makeUnit({ id: 'a1', side: 'ALLY', slotIndex: 1, maxHp: 500, currentHp: 500, gauge: 0 });
+    const wardenPhase1 = makeUnit({
+      id: 'w0',
+      side: 'ENEMY',
+      name: 'Abyssal Warden',
+      role: 'BOSS',
+      enemyMechanic: 'WARDEN_PHASE2_AOE',
+      maxHp: 2000,
+      currentHp: 1500, // >= 50% HP -> Phase 1 (60%)
+      ownActions: 2,
+      isCharging: true,
+      gauge: 100,
+    });
+
+    const p1State = stepCombat(makeCombat([a0, a1, wardenPhase1], { defendActionsLeft: 0 }), () => 0.5);
+    expect(p1State.units.find((u) => u.id === 'a0')!.currentHp).toBe(400); // -60%
+    expect(p1State.units.find((u) => u.id === 'a1')!.currentHp).toBe(200); // -60%
+
+    // Phase 2 (<50% HP) undefended -> 65% Max HP AoE
+    const wardenPhase2 = { ...wardenPhase1, currentHp: 800 };
+    const p2State = stepCombat(makeCombat([a0, a1, wardenPhase2], { defendActionsLeft: 0 }), () => 0.5);
+    expect(p2State.units.find((u) => u.id === 'a0')!.currentHp).toBe(350); // -65%
+    expect(p2State.units.find((u) => u.id === 'a1')!.currentHp).toBe(175); // -65%
+
+    // Phase 2 defended -> 18% Max HP AoE + EXPOSED (3)
+    const p2DefState = stepCombat(makeCombat([a0, a1, wardenPhase2], { defendActionsLeft: 5 }), () => 0.5);
+    expect(p2DefState.units.find((u) => u.id === 'a0')!.currentHp).toBe(820); // -18%
+    expect(p2DefState.units.find((u) => u.id === 'a1')!.currentHp).toBe(410); // -18%
+    expect(p2DefState.units.find((u) => u.id === 'w0')!.exposedActionsLeft).toBe(3);
+  });
 });

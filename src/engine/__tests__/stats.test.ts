@@ -35,14 +35,15 @@ function makeHero(overrides: Partial<Hero> = {}): Hero {
 }
 
 describe('stats formulas', () => {
-  it('computes expToNextLevel and floorExpPerHero matching SPEC Section 4 & 7.4', () => {
+  it('computes expToNextLevel and floorExpPerHero with +20% First Clear boost on F4-F9 (re-run unchanged)', () => {
     expect(expToNextLevel(1)).toBe(100);
     expect(expToNextLevel(2)).toBe(Math.floor(100 * Math.pow(2, 1.35)));
     expect(floorExpPerHero(1, true)).toBe(150);
     expect(floorExpPerHero(2, true)).toBe(Math.floor(150 * Math.pow(2, 1.45)));
-    expect(floorExpPerHero(5, true)).toBe(Math.floor(150 * Math.pow(5, 1.45)));
+    const baseF5 = Math.floor(150 * Math.pow(5, 1.45));
+    expect(floorExpPerHero(5, true)).toBe(Math.floor(baseF5 * 1.2));
+    expect(floorExpPerHero(5, false)).toBe(Math.floor(baseF5 * 0.6));
     expect(floorExpPerHero(10, true)).toBe(Math.floor(150 * Math.pow(10, 1.45)));
-    expect(floorExpPerHero(5, false)).toBe(Math.floor(floorExpPerHero(5, true) * 0.6));
   });
 
   it('prevents double-scaling when promoting a 3-star hero to 4-star (1.90/1.55 ratio)', () => {
@@ -90,17 +91,40 @@ describe('stats formulas', () => {
     expect(synthesisTransferExp(lv3Fodder)).toBe(expected);
   });
 
-  it('scales enemy stats per floor and class', () => {
+  it('scales enemy stats per floor and class, applying 1.46x Tier 2 spike at F6+ and +15% Boss HP', () => {
     const f1Melee = enemyScaling(1, 'MELEE');
     expect(f1Melee).toEqual({ maxHp: 75, atk: 18, def: 7, spd: 9 });
 
     const f5Boss = enemyScaling(5, 'BOSS');
     const scale5 = 1 + 0.34 * 4;
     expect(f5Boss).toEqual({
-      maxHp: Math.round(320 * scale5),
+      maxHp: Math.round(320 * 1.15 * scale5),
       atk: Math.round(30 * scale5),
       def: Math.round(13 * scale5),
       spd: 11 + Math.floor(5 / 3),
+    });
+
+    // Floor 5 (Tier I: 1.00x) vs Floor 6 (Tier II: 1.46x)
+    const f5Melee = enemyScaling(5, 'MELEE');
+    const f6Melee = enemyScaling(6, 'MELEE');
+    const scale6 = 1 + 0.34 * 5;
+    expect(f6Melee).toEqual({
+      maxHp: Math.round(75 * scale6 * 1.46),
+      atk: Math.round(18 * scale6 * 1.46),
+      def: Math.round(7 * scale6 * 1.46),
+      spd: 9 + Math.floor(6 / 2),
+    });
+    expect(f6Melee.maxHp / f5Melee.maxHp).toBeGreaterThan(1.6);
+    expect(f6Melee.atk / f5Melee.atk).toBeGreaterThan(1.6);
+    expect(f6Melee.def / f5Melee.def).toBeGreaterThan(1.6);
+
+    const f10Boss = enemyScaling(10, 'BOSS');
+    const scale10 = 1 + 0.34 * 9;
+    expect(f10Boss).toEqual({
+      maxHp: Math.round(320 * 1.15 * scale10 * 1.46),
+      atk: Math.round(30 * scale10 * 1.46),
+      def: Math.round(13 * scale10 * 1.46),
+      spd: 11 + Math.floor(10 / 3),
     });
   });
 

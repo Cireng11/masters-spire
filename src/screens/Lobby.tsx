@@ -276,40 +276,91 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
 
             {expeditionTab === 'tower' ? (
               <>
-                <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
-                  {FLOORS.map((f) => {
-                    const unlocked = f.floor <= highestFloorCleared + 1;
-                    const cleared = f.floor <= highestFloorCleared;
-                    const active = f.floor === selectedFloor;
-                    return (
-                      <button
-                        key={f.floor}
-                        type="button"
-                        disabled={!unlocked}
-                        onClick={() => setSelectedFloor(f.floor)}
-                        className={`min-h-[40px] rounded border text-xs font-bold transition ${
-                          active
-                            ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
-                            : cleared
-                              ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
-                              : unlocked
-                                ? 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-slate-400'
-                                : 'cursor-not-allowed border-slate-800 bg-[#0B0F19]/50 text-slate-600'
-                        }`}
-                      >
-                        F{f.floor}
-                      </button>
-                    );
-                  })}
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      <span>TIER I — LOWER SPIRE (F1–F5)</span>
+                      <span>Skala Dasar 1.00×</span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {FLOORS.filter((f) => f.floor <= 5).map((f) => {
+                        const unlocked = f.floor <= highestFloorCleared + 1;
+                        const cleared = f.floor <= highestFloorCleared;
+                        const active = f.floor === selectedFloor;
+                        return (
+                          <button
+                            key={f.floor}
+                            type="button"
+                            disabled={!unlocked}
+                            onClick={() => setSelectedFloor(f.floor)}
+                            className={`min-h-[40px] rounded border text-xs font-bold transition ${
+                              active
+                                ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                                : cleared
+                                  ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
+                                  : unlocked
+                                    ? 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-slate-400'
+                                    : 'cursor-not-allowed border-slate-800 bg-[#0B0F19]/50 text-slate-600'
+                            }`}
+                          >
+                            F{f.floor}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[#A61C3C]/50 bg-[#A61C3C]/10 p-2">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1 rounded bg-[#A61C3C]/25 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-200">
+                        <ShieldAlert className="h-3 w-3 text-rose-400" />
+                        TIER II — DEEP SPIRE (Lonjakan Bahaya)
+                      </span>
+                      <span className="text-[10px] font-semibold text-rose-300/90">
+                        Musuh 1.46× • Wajib Equipment
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {FLOORS.filter((f) => f.floor >= 6).map((f) => {
+                        const unlocked = f.floor <= highestFloorCleared + 1;
+                        const cleared = f.floor <= highestFloorCleared;
+                        const active = f.floor === selectedFloor;
+                        return (
+                          <button
+                            key={f.floor}
+                            type="button"
+                            disabled={!unlocked}
+                            onClick={() => setSelectedFloor(f.floor)}
+                            className={`min-h-[40px] rounded border text-xs font-bold transition ${
+                              active
+                                ? 'border-[#C59B27] bg-[#C59B27] text-[#0B0F19]'
+                                : cleared
+                                  ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
+                                  : unlocked
+                                    ? 'border-[#A61C3C]/70 bg-[#0B0F19] text-rose-100 hover:border-rose-400'
+                                    : 'cursor-not-allowed border-slate-800/80 bg-[#0B0F19]/50 text-slate-600'
+                            }`}
+                          >
+                            F{f.floor}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="mt-3 rounded-lg border border-slate-700/70 bg-[#0B0F19] p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-100">
                         Lantai {floorDef.floor}: {floorDef.area}
                       </span>
-                      <span className="ml-2 text-xs text-slate-400">
+                      {floorDef.floor >= 6 && (
+                        <span className="rounded border border-[#A61C3C]/70 bg-[#A61C3C]/20 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200">
+                          TIER II • 1.46×
+                        </span>
+                      )}
+                      <span className="text-xs text-slate-400">
                         Rek. Lv.{floorDef.recLevel[0]}–{floorDef.recLevel[1]}
                       </span>
                     </div>
