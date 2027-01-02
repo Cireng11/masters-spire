@@ -21,13 +21,17 @@ export function LobbyDramaModal() {
   const resources = useGameStore((s) => s.resources);
   const activeRoster = useGameStore((s) => s.activeRoster);
   const resolveLobbyDrama = useGameStore((s) => s.resolveLobbyDrama);
+  const suspendSuddenLobbyInstigator = useGameStore((s) => s.suspendSuddenLobbyInstigator);
   const dismissLobbyDrama = useGameStore((s) => s.dismissLobbyDrama);
 
   const [error, setError] = useState<string | null>(null);
 
   if (!drama) return null;
 
-  const isBrawl = drama.type === 'brawl';
+  const isSudden =
+    Boolean(drama.isSudden) || drama.type === 'sudden_brawl' || drama.type === 'sudden_duel';
+  const isSuddenDuel = drama.type === 'sudden_duel';
+  const isBrawl = drama.type === 'brawl' || drama.type === 'sudden_brawl' || isSuddenDuel;
   const bribeCost = isBrawl ? BRAWL_BRIBE_COST : STRIKE_BRIBE_COST;
   const canAffordBribe = resources.gold >= bribeCost;
   const outcome = drama.outcome ?? null;
@@ -87,8 +91,14 @@ export function LobbyDramaModal() {
                   : 'border-amber-400/80 bg-amber-500/25 text-amber-100'
               }`}
             >
-              {isBrawl ? <Swords className="h-3 w-3" /> : <Ban className="h-3 w-3" />}
-              DRAMA LOBBY • HARI {drama.day}
+              {isSuddenDuel ? (
+                <Skull className="h-3 w-3" />
+              ) : isBrawl ? (
+                <Swords className="h-3 w-3" />
+              ) : (
+                <Ban className="h-3 w-3" />
+              )}
+              {isSudden ? `INSIDEN MENDADAK • HARI ${drama.day}` : `DRAMA LOBBY • HARI ${drama.day}`}
             </span>
             <span className="flex items-center gap-1 text-[11px] font-bold text-[#C59B27]">
               <Coins className="h-3.5 w-3.5" />
@@ -301,6 +311,19 @@ export function LobbyDramaModal() {
                   {outcome.description}
                 </p>
 
+                {drama.duelChronicle && drama.duelChronicle.length > 0 && (
+                  <div className="mt-2.5 space-y-1 rounded border border-slate-700/80 bg-[#131926] p-2.5 text-[11px] leading-relaxed text-slate-200">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-rose-300">
+                      Kronologi Duel 1v1
+                    </div>
+                    {drama.duelChronicle.map((line, idx) => (
+                      <div key={idx} className="text-slate-200">
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {outcome.summaryTags && outcome.summaryTags.length > 0 && (
                   <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
                     {outcome.summaryTags.map((tag) => (
@@ -332,16 +355,45 @@ export function LobbyDramaModal() {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  soundManager.play('click');
-                  dismissLobbyDrama();
-                }}
-                className="min-h-[44px] w-full rounded-lg bg-[#C59B27] px-4 py-2.5 text-sm font-bold text-[#0B0F19] transition hover:bg-[#d8ad31]"
-              >
-                Kembali ke Lobby
-              </button>
+              {isSudden ? (
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  {drama.type === 'sudden_brawl' && drama.canSuspendInstigator && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundManager.play('command');
+                        const res = suspendSuddenLobbyInstigator();
+                        if (!res.ok) setError(res.reason);
+                      }}
+                      className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-400/70 bg-sky-500/20 px-4 py-2.5 text-xs font-bold text-sky-100 transition hover:bg-sky-500/30 sm:text-sm"
+                    >
+                      <Gavel className="h-4 w-4" />
+                      Skors Pelaku 1 Hari
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.play('click');
+                      dismissLobbyDrama();
+                    }}
+                    className="min-h-[44px] flex-1 rounded-lg bg-[#C59B27] px-4 py-2.5 text-sm font-bold text-[#0B0F19] transition hover:bg-[#d8ad31]"
+                  >
+                    Tutup Laporan
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.play('click');
+                    dismissLobbyDrama();
+                  }}
+                  className="min-h-[44px] w-full rounded-lg bg-[#C59B27] px-4 py-2.5 text-sm font-bold text-[#0B0F19] transition hover:bg-[#d8ad31]"
+                >
+                  Kembali ke Lobby
+                </button>
+              )}
             </div>
           )}
         </div>

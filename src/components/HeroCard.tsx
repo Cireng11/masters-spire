@@ -2,6 +2,7 @@ import { Shield, Sparkles, Sword } from 'lucide-react';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { getAwakeningPassive } from '../data/awakenings';
 import { getUnique3StarPassive } from '../data/passives';
+import { getPartyChemistryInfo } from '../engine/partyChemistry';
 import { MAX_LEVEL, computeHeroStats, expToNextLevel, isHeroOnStrike } from '../engine/stats';
 import { useGameStore } from '../store/useGameStore';
 import type { EquipmentTier, Hero } from '../types';
@@ -59,6 +60,25 @@ export function HeroCard({
   const uniquePassive = getUnique3StarPassive(hero.archetypeId);
   const awakeningPassive = hero.isAwakened ? getAwakeningPassive(hero.awakeningPassiveId) : null;
   const onStrike = isHeroOnStrike(hero, effectiveDay);
+  const chemistry = getPartyChemistryInfo(hero.partyBondRuns);
+  const frictionBattles = hero.frictionBattles ?? 0;
+  const hasChemistryBadge = Boolean(inParty && chemistry.tier !== 'NONE');
+  const chemistryBadgeStyle =
+    chemistry.tier === 'SUMPAH_DARAH'
+      ? 'border-rose-400/80 bg-gradient-to-r from-[#A61C3C]/40 to-amber-500/30 text-rose-100'
+      : chemistry.tier === 'SEJIWA'
+        ? 'border-sky-400/80 bg-sky-500/20 text-sky-200'
+        : 'border-emerald-400/70 bg-emerald-500/15 text-emerald-200';
+  const chemistryTooltip =
+    chemistry.tier === 'SUMPAH_DARAH'
+      ? `Sumpah Darah (${chemistry.runs} battle): +15% ATK, +15% DEF, +10% SPD + Amarah Saudara (+20% ATK & Morale 100 jika rekan Sumpah Darah gugur).`
+      : chemistry.tier === 'SEJIWA'
+        ? `Sejiwa (${chemistry.runs} battle): +10% ATK, +10% DEF, +5% SPD saat bertarung dengan >= 2 hero hidup.`
+        : `Kompak (${chemistry.runs} battle): +5% ATK, +5% DEF saat bertarung dengan >= 2 hero hidup.`;
+  const frictionTooltip =
+    hero.frictionRole === 'rejected'
+      ? `Friksi (${frictionBattles} battle tersisa): -15% ATK & -15% DEF. Selesaikan ${frictionBattles} battle bersama party untuk menghapus Friksi (+15 Morale).`
+      : `Friksi (${frictionBattles} battle tersisa): -10% ATK. Selesaikan ${frictionBattles} battle bersama party untuk menghapus Friksi (+15 Morale).`;
   const stats = arch
     ? computeHeroStats(hero, arch)
     : { maxHp: Math.max(1, hero.currentHp), atk: 0, def: 0, spd: 0 };
@@ -105,7 +125,7 @@ export function HeroCard({
                 </span>
               </div>
             </div>
-            {(inParty || badge || hero.isAwakened || onStrike) && (
+            {(inParty || badge || hero.isAwakened || onStrike || hasChemistryBadge || frictionBattles > 0) && (
               <div className="flex shrink-0 flex-wrap justify-end gap-1">
                 {hero.isAwakened && (
                   <span
@@ -125,6 +145,22 @@ export function HeroCard({
                     title={`Hero ini sedang mogok hingga Hari ${hero.strikeUntilDay} dan tidak bisa berangkat ekspedisi.`}
                   >
                     MOGOK
+                  </span>
+                )}
+                {frictionBattles > 0 && (
+                  <span
+                    className="rounded border border-orange-400/80 bg-orange-500/25 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-200"
+                    title={frictionTooltip}
+                  >
+                    FRIKSI ({frictionBattles})
+                  </span>
+                )}
+                {hasChemistryBadge && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${chemistryBadgeStyle}`}
+                    title={chemistryTooltip}
+                  >
+                    {chemistry.label} ({chemistry.runs})
                   </span>
                 )}
                 {inParty && (

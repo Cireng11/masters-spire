@@ -104,7 +104,7 @@ describe('useGameStore & saveCodec integration', () => {
 
     // 1 injured hero => 50 + 30 = 80 Gold, +0 Day
     const dorm1 = useGameStore.getState().restAtDorm();
-    expect(dorm1).toEqual({ ok: true, goldCost: 80, usedVoucher: false });
+    expect(dorm1).toMatchObject({ ok: true, goldCost: 80, usedVoucher: false });
     expect(useGameStore.getState().resources.gold).toBe(120);
     expect(useGameStore.getState().dayCount).toBe(1);
 
@@ -145,7 +145,7 @@ describe('useGameStore & saveCodec integration', () => {
     // Next Dorm uses free voucher (0 Gold) and consumes it
     const goldBefore = useGameStore.getState().resources.gold;
     const dormVoucher = useGameStore.getState().restAtDorm();
-    expect(dormVoucher).toEqual({ ok: true, goldCost: 0, usedVoucher: true });
+    expect(dormVoucher).toMatchObject({ ok: true, goldCost: 0, usedVoucher: true });
     expect(useGameStore.getState().resources.gold).toBe(goldBefore);
     expect(useGameStore.getState().dormFreeVoucher).toBe(false);
   });
@@ -350,11 +350,14 @@ describe('useGameStore & saveCodec integration', () => {
     // Starting floor with empty Party 2 is rejected
     expect(useGameStore.getState().startFloor(1).ok).toBe(false);
 
-    // Lobby Supply Shop: buyPotion costs 120 Gold -> +1 Potion
+    // Lobby Supply Shop: buyPotion costs 90 Gold -> +1 Potion
     const buy1 = useGameStore.getState().buyPotion();
-    expect(buy1).toEqual({ ok: true, goldCost: 120, potions: 1 });
-    expect(useGameStore.getState().resources.gold).toBe(80);
-    // Not enough gold for second potion (80 < 120)
+    expect(buy1).toEqual({ ok: true, goldCost: 90, potions: 1 });
+    expect(useGameStore.getState().resources.gold).toBe(110);
+    const buy2 = useGameStore.getState().buyPotion();
+    expect(buy2).toEqual({ ok: true, goldCost: 90, potions: 2 });
+    expect(useGameStore.getState().resources.gold).toBe(20);
+    // Not enough gold for third potion (20 < 90)
     expect(useGameStore.getState().buyPotion().ok).toBe(false);
   });
 });

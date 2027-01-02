@@ -25,6 +25,7 @@ import {
   getTraitStatMult,
   hasTraitSpecial,
 } from './stats';
+import { getFrictionStatModifiers, getPartyChemistryInfo } from './partyChemistry';
 
 export type MasterCommand =
   | { type: 'FOCUS'; targetId: string }
@@ -36,8 +37,57 @@ export type CommandResult =
   | { ok: true; state: ActiveCombatState }
   | { ok: false; reason: string };
 
+export const MAX_CP = 3;
+
 export function getGuardDefBonusPct(guardFatigueStacks: number): number {
   return Math.max(10, 40 - guardFatigueStacks * 10);
+}
+
+function hasAwakeningPassive(unit: CombatUnitSnapshot, passiveId: string): boolean {
+  return Boolean(
+    unit.side === 'ALLY' && unit.isAwakened && unit.awakeningPassiveId === passiveId,
+  );
+}
+
+function getEffectiveMoraleModifiers(unit: CombatUnitSnapshot) {
+  if (unit.side !== 'ALLY') {
+    return { atkMult: 1, defMult: 1, critBonus: 0, skipChance: 0 };
+  }
+  const mod = getMoraleModifiers(unit.morale);
+  if (hasAwakeningPassive(unit, 'titan_slayer') && unit.morale < 40) {
+    return { atkMult: 1.0, defMult: 1.0, critBonus: 0, skipChance: 0 };
+  }
+  return mod;
+}
+
+function applyChronoBreakerBattleStart(
+  units: CombatUnitSnapshot[],
+  baseCp: number,
+  logs: CombatLogEntry[],
+): number {
+  const chronoHeroes = units.filter((u) => u.alive && hasAwakeningPassive(u, 'chrono_breaker'));
+  if (chronoHeroes.length === 0) return Math.min(MAX_CP, baseCp);
+  const nextCp = Math.min(MAX_CP, baseCp + 2);
+  logs.push({
+    id: nextLogId(),
+    turn: 0,
+    text: `⏱️ ${chronoHeroes.map((h) => h.name).join(', ')} (Chrono Breaker) mengisi Command Point di awal battle (+2 CP, maks ${MAX_CP} CP)!`,
+    type: 'AWAKENING',
+  });
+  return nextCp;
+}
+
+function triggerChronoBreakerCommandBuff(state: ActiveCombatState) {
+  for (const ally of state.units) {
+    if (ally.alive && hasAwakeningPassive(ally, 'chrono_breaker')) {
+      ally.chronoBuffActionsLeft = 3;
+      pushLog(
+        state,
+        `⏱️ ${ally.name} memicu Chrono Breaker (+25% ATK & +20% SPD selama 3 aksi)!`,
+        'AWAKENING',
+      );
+    }
+  }
 }
 
 function nextLogId(): string {
@@ -124,6 +174,12 @@ function buildCombatUnits(
       awakeningPassiveId: hero.awakeningPassiveId ?? null,
       defierUsed: false,
       awakenedThisCombat: false,
+      ironRetributionStacks: 0,
+      chronoBuffActionsLeft: 0,
+      partyBondRuns: hero.partyBondRuns ?? 0,
+      amarahSaudaraActive: false,
+      frictionBattles: hero.frictionBattles ?? 0,
+      frictionRole: hero.frictionRole ?? null,
       equipmentEffects: equipmentEffects.length > 0 ? equipmentEffects : undefined,
     });
   });
@@ -169,26 +225,28 @@ export function initCombatState(
 ): ActiveCombatState {
   const floorDef = FLOOR_BY_NUMBER[floor];
   const units = buildCombatUnits(party, floor, floorDef.enemies, `enemy_${floor}`);
+  const logs: CombatLogEntry[] = [
+    {
+      id: nextLogId(),
+      turn: 0,
+      text: `Memasuki Lantai ${floor}: ${floorDef.area}`,
+      type: 'SYSTEM',
+    },
+  ];
+  const cp = applyChronoBreakerBattleStart(units, MAX_CP, logs);
 
   return {
     floor,
     isFirstClear,
     allyActionCount: 0,
-    cp: 3,
+    cp,
     commandCooldownActionsLeft: 0,
     focusTargetEnemyId: null,
     focusActionsLeft: 0,
     defendActionsLeft: 0,
     guardFatigueStacks: 0,
     units,
-    logs: [
-      {
-        id: nextLogId(),
-        turn: 0,
-        text: `Memasuki Lantai ${floor}: ${floorDef.area}`,
-        type: 'SYSTEM',
-      },
-    ],
+    logs,
     status: 'ONGOING',
   };
 }
@@ -204,30 +262,32 @@ export function initExpeditionCombatState(
   }
   const units = buildCombatUnits(party, zone.scaleFloor, zone.enemies, `exp_${zone.id}`);
   const dropBonus = options?.dropBonus ?? 0;
+  const logs: CombatLogEntry[] = [
+    {
+      id: nextLogId(),
+      turn: 0,
+      text:
+        dropBonus > 0
+          ? `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name} (Bonus Drop +${Math.round(dropBonus * 100)}%)`
+          : `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name}`,
+      type: 'SYSTEM',
+    },
+  ];
+  const cp = applyChronoBreakerBattleStart(units, MAX_CP, logs);
 
   return {
     floor: zone.scaleFloor,
     isFirstClear: false,
     expeditionZoneId: zone.id,
     allyActionCount: 0,
-    cp: 3,
+    cp,
     commandCooldownActionsLeft: 0,
     focusTargetEnemyId: null,
     focusActionsLeft: 0,
     defendActionsLeft: 0,
     guardFatigueStacks: 0,
     units,
-    logs: [
-      {
-        id: nextLogId(),
-        turn: 0,
-        text:
-          dropBonus > 0
-            ? `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name} (Bonus Drop +${Math.round(dropBonus * 100)}%)`
-            : `Memasuki Reruntuhan Luar — ${zone.code}: ${zone.name}`,
-        type: 'SYSTEM',
-      },
-    ],
+    logs,
     status: 'ONGOING',
     ...(dropBonus > 0 ? { dropBonus } : {}),
   };
@@ -268,26 +328,30 @@ export function initRiftSovereignCombatState(
     isHiddenBoss: true,
   };
 
+  const units = [...allyUnits, bossUnit];
+  const logs: CombatLogEntry[] = [
+    {
+      id: nextLogId(),
+      turn: 0,
+      text: `⚡ ANOMALI! Rift Sovereign muncul di ${zone.code}: ${zone.name}!`,
+      type: 'SYSTEM',
+    },
+  ];
+  const cp = applyChronoBreakerBattleStart(units, MAX_CP, logs);
+
   return {
     floor: zone.scaleFloor,
     isFirstClear: false,
     expeditionZoneId: zone.id,
     allyActionCount: 0,
-    cp: 3,
+    cp,
     commandCooldownActionsLeft: 0,
     focusTargetEnemyId: null,
     focusActionsLeft: 0,
     defendActionsLeft: 0,
     guardFatigueStacks: 0,
-    units: [...allyUnits, bossUnit],
-    logs: [
-      {
-        id: nextLogId(),
-        turn: 0,
-        text: `⚡ ANOMALI! Rift Sovereign muncul di ${zone.code}: ${zone.name}!`,
-        type: 'SYSTEM',
-      },
-    ],
+    units,
+    logs,
     status: 'ONGOING',
     isHiddenBoss: true,
   };
@@ -330,26 +394,30 @@ export function initGildedMimicCombatState(
     fleeAfterAllyActions: GILDED_MIMIC_FLEE_ACTIONS,
   };
 
+  const units = [...allyUnits, mimicUnit];
+  const logs: CombatLogEntry[] = [
+    {
+      id: nextLogId(),
+      turn: 0,
+      text: `💰 ANOMALI! Gilded Mimic muncul di ${zone.code}: ${zone.name}! Kalahkan sebelum ${GILDED_MIMIC_FLEE_ACTIONS} aksi sekutu!`,
+      type: 'SYSTEM',
+    },
+  ];
+  const cp = applyChronoBreakerBattleStart(units, MAX_CP, logs);
+
   return {
     floor: zone.scaleFloor,
     isFirstClear: false,
     expeditionZoneId: zone.id,
     allyActionCount: 0,
-    cp: 3,
+    cp,
     commandCooldownActionsLeft: 0,
     focusTargetEnemyId: null,
     focusActionsLeft: 0,
     defendActionsLeft: 0,
     guardFatigueStacks: 0,
-    units: [...allyUnits, mimicUnit],
-    logs: [
-      {
-        id: nextLogId(),
-        turn: 0,
-        text: `💰 ANOMALI! Gilded Mimic muncul di ${zone.code}: ${zone.name}! Kalahkan sebelum ${GILDED_MIMIC_FLEE_ACTIONS} aksi sekutu!`,
-        type: 'SYSTEM',
-      },
-    ],
+    units,
+    logs,
     status: 'ONGOING',
     fleeAfterAllyActions: GILDED_MIMIC_FLEE_ACTIONS,
     isGildedMimic: true,
@@ -397,10 +465,21 @@ export function advanceToNextActor(state: ActiveCombatState): CombatUnitSnapshot
   const living = state.units.filter((u) => u.alive);
   if (living.length === 0) return null;
 
+  const chemistryActive = living.filter((u) => u.side === 'ALLY').length >= 2;
+
   let guard = 0;
   while (!living.some((u) => u.gauge >= 100) && guard < 1000) {
     for (const u of living) {
-      const effSpd = u.slowActionsLeft > 0 ? Math.max(1, u.spd * 0.8) : u.spd;
+      let effSpd = u.slowActionsLeft > 0 ? Math.max(1, u.spd * 0.8) : u.spd;
+      if ((u.chronoBuffActionsLeft ?? 0) > 0) {
+        effSpd *= 1.2;
+      }
+      if (u.side === 'ALLY' && chemistryActive) {
+        const chem = getPartyChemistryInfo(u.partyBondRuns);
+        if (chem.spdBonus > 0) {
+          effSpd *= 1 + chem.spdBonus;
+        }
+      }
       u.gauge += effSpd;
     }
     guard += 1;
@@ -428,8 +507,8 @@ function applyDamage(
   proceduralTraits?: Record<string, TraitDefinition>,
   ignoreDefendBuff = false,
 ): number {
-  const atkMorale = attacker.side === 'ALLY' ? getMoraleModifiers(attacker.morale) : { atkMult: 1, defMult: 1, critBonus: 0, skipChance: 0 };
-  const defMorale = defender.side === 'ALLY' ? getMoraleModifiers(defender.morale) : { atkMult: 1, defMult: 1, critBonus: 0, skipChance: 0 };
+  const atkMorale = getEffectiveMoraleModifiers(attacker);
+  const defMorale = getEffectiveMoraleModifiers(defender);
 
   const atkTriggers: ('PASSIVE' | 'ON_LOW_HP')[] =
     attacker.currentHp / attacker.maxHp < 0.4 ? ['PASSIVE', 'ON_LOW_HP'] : ['PASSIVE'];
@@ -452,16 +531,27 @@ function applyDamage(
   if (attacker.archetypeId === 'crimson_knight' && (attacker.bloodlustStacks ?? 0) > 0) {
     passiveAtkMult *= 1 + Math.min(3, attacker.bloodlustStacks ?? 0) * 0.15;
   }
-  if (
-    attacker.side === 'ALLY' &&
-    attacker.isAwakened &&
-    attacker.awakeningPassiveId === 'sovereigns_wrath'
-  ) {
+  if (hasAwakeningPassive(attacker, 'sovereigns_wrath')) {
     const missingPct = Math.max(0, 1 - attacker.currentHp / attacker.maxHp);
     const wrathStacks = Math.min(8, Math.floor(missingPct * 10));
     if (wrathStacks > 0) {
       passiveAtkMult *= 1 + wrathStacks * 0.08;
     }
+  }
+  if (hasAwakeningPassive(attacker, 'abyssal_executioner')) {
+    defIgnore += 0.35;
+  }
+  if ((attacker.chronoBuffActionsLeft ?? 0) > 0) {
+    passiveAtkMult *= 1.25;
+  }
+  // Martyr's Vow aura: while alive, all OTHER allies get +15% ATK
+  if (
+    attacker.side === 'ALLY' &&
+    state.units.some(
+      (u) => u.side === 'ALLY' && u.alive && u.id !== attacker.id && hasAwakeningPassive(u, 'martyrs_vow'),
+    )
+  ) {
+    passiveAtkMult *= 1.15;
   }
   if (attacker.archetypeId === 'mercenary_blade') bonusCrit += 0.1;
   if (attacker.archetypeId === 'novice_pyromancer') defIgnore += 0.15;
@@ -473,6 +563,22 @@ function applyDamage(
     passiveAtkMult *= 1.25;
   }
 
+  const livingAllyCount = state.units.filter((u) => u.side === 'ALLY' && u.alive).length;
+  const chemistryActive = livingAllyCount >= 2;
+
+  // Party Chemistry & Amarah Saudara & Friction (ATK)
+  if (attacker.side === 'ALLY') {
+    if (chemistryActive) {
+      const chem = getPartyChemistryInfo(attacker.partyBondRuns);
+      if (chem.atkBonus > 0) passiveAtkMult *= 1 + chem.atkBonus;
+    }
+    if (attacker.amarahSaudaraActive) {
+      passiveAtkMult *= 1.2;
+    }
+    const frictionMod = getFrictionStatModifiers(attacker);
+    if (frictionMod.atkMult !== 1) passiveAtkMult *= frictionMod.atkMult;
+  }
+
   const effectiveAtk = attacker.atk * atkMorale.atkMult * traitAtkMod * passiveAtkMult * skillMult;
   const defendBonusPct = state.activeDefendBonusPct ?? 40;
   const defendMult =
@@ -480,18 +586,42 @@ function applyDamage(
       ? 1 + defendBonusPct / 100
       : 1.0;
   const defBreakMult = (defender.defBreakActionsLeft ?? 0) > 0 ? 0.8 : 1.0;
+  const ironRetributionDefMult = hasAwakeningPassive(defender, 'iron_retribution')
+    ? 1 + Math.min(5, defender.ironRetributionStacks ?? 0) * 0.05
+    : 1.0;
+  // Martyr's Vow aura: while alive, all OTHER allies get +10% DEF
+  const martyrDefMult =
+    defender.side === 'ALLY' &&
+    state.units.some(
+      (u) => u.side === 'ALLY' && u.alive && u.id !== defender.id && hasAwakeningPassive(u, 'martyrs_vow'),
+    )
+      ? 1.1
+      : 1.0;
+  const chemDefMult =
+    defender.side === 'ALLY' && chemistryActive
+      ? 1 + getPartyChemistryInfo(defender.partyBondRuns).defBonus
+      : 1.0;
+  const frictionDefMult =
+    defender.side === 'ALLY' ? getFrictionStatModifiers(defender).defMult : 1.0;
   const effectiveDef =
     defender.def *
     defMorale.defMult *
     traitDefMod *
     defendMult *
     defBreakMult *
+    ironRetributionDefMult *
+    martyrDefMult *
+    chemDefMult *
+    frictionDefMult *
     Math.max(0, 1 - defIgnore);
 
   const rawDamage = Math.max(1, Math.floor(effectiveAtk - effectiveDef * 0.5));
   const variance = 0.92 + rng() * 0.16;
-  const isCrit = rng() < 0.08 + bonusCrit;
-  let finalDamage = Math.max(1, Math.round(rawDamage * variance * (isCrit ? 1.5 : 1.0)));
+  const isScarletReaper = hasAwakeningPassive(attacker, 'scarlet_reaper');
+  const critChance = (isScarletReaper ? 0.35 : 0.08) + bonusCrit;
+  const critMult = isScarletReaper ? 1.75 : 1.5;
+  const isCrit = rng() < critChance;
+  let finalDamage = Math.max(1, Math.round(rawDamage * variance * (isCrit ? critMult : 1.0)));
 
   if (defender.archetypeId === 'iron_vanguard') {
     finalDamage = Math.max(1, Math.round(finalDamage * 0.8));
@@ -515,12 +645,35 @@ function applyDamage(
         'SYSTEM',
       );
     }
-    if (defender.isAwakened && defender.awakeningPassiveId === 'spires_chosen') {
+    if (hasAwakeningPassive(defender, 'spires_chosen')) {
       finalDamage = Math.max(1, Math.round(finalDamage * 0.8));
     }
   }
   if (attacker.side === 'ALLY' && (defender.exposedActionsLeft ?? 0) > 0) {
     finalDamage = Math.max(1, Math.round(finalDamage * 1.15));
+  }
+  // Abyssal Executioner: +60% final damage if target HP < 35% Max HP
+  if (
+    hasAwakeningPassive(attacker, 'abyssal_executioner') &&
+    defender.currentHp / defender.maxHp < 0.35
+  ) {
+    finalDamage = Math.max(1, Math.round(finalDamage * 1.6));
+  }
+  // Titan Slayer: +45% damage + 4% target Max HP (capped at 2.5x ATK) vs Boss / Hidden Anomaly / higher Max HP
+  if (
+    hasAwakeningPassive(attacker, 'titan_slayer') &&
+    (defender.role === 'BOSS' ||
+      defender.isHiddenBoss ||
+      state.isHiddenBoss ||
+      state.isGildedMimic ||
+      defender.maxHp > attacker.maxHp)
+  ) {
+    finalDamage = Math.max(1, Math.round(finalDamage * 1.45));
+    const bonusHpDmg = Math.min(
+      Math.round(attacker.atk * 2.5),
+      Math.max(1, Math.round(defender.maxHp * 0.04)),
+    );
+    finalDamage += bonusHpDmg;
   }
 
   defender.currentHp -= finalDamage;
@@ -529,6 +682,26 @@ function applyDamage(
     `${attacker.name} menyerang ${defender.name} sebesar ${finalDamage} DMG${isCrit ? ' (CRIT!)' : ''}.`,
     'ATTACK',
   );
+
+  // Iron Retribution: reflect 35% direct enemy attack damage (no recursive loop) + stack +5% DEF (max 5)
+  if (
+    defender.side === 'ALLY' &&
+    attacker.side === 'ENEMY' &&
+    hasAwakeningPassive(defender, 'iron_retribution')
+  ) {
+    const nextStacks = Math.min(5, (defender.ironRetributionStacks ?? 0) + 1);
+    defender.ironRetributionStacks = nextStacks;
+    if (attacker.alive) {
+      const reflectDmg = Math.max(1, Math.round(finalDamage * 0.35));
+      attacker.currentHp -= reflectDmg;
+      pushLog(
+        state,
+        `🛡️ ${defender.name} memicu Iron Retribution! Memantulkan ${reflectDmg} DMG ke ${attacker.name} (DEF +${nextStacks * 5}%).`,
+        'AWAKENING',
+      );
+      handleFatalCheck(state, attacker, defender.name, rng, proceduralTraits, defender);
+    }
+  }
 
   if (attacker.archetypeId === 'crimson_knight' && attacker.alive) {
     const drain = Math.max(1, Math.round(finalDamage * 0.15));
@@ -708,8 +881,18 @@ function handleFatalCheck(
           'HEAL',
         );
       }
+      // Awakening passive: Scarlet Reaper (+20% Max HP heal on kill)
+      if (hasAwakeningPassive(killerUnit, 'scarlet_reaper') && killerUnit.alive) {
+        const reaperHeal = Math.max(1, Math.round(killerUnit.maxHp * 0.2));
+        killerUnit.currentHp = Math.min(killerUnit.maxHp, killerUnit.currentHp + reaperHeal);
+        pushLog(
+          state,
+          `🩸 ${killerUnit.name} (Scarlet Reaper) memulihkan +${reaperHeal} HP setelah membunuh ${unit.name}!`,
+          'HEAL',
+        );
+      }
     }
-    state.cp = Math.min(3, state.cp + 1);
+    state.cp = Math.min(MAX_CP, state.cp + 1);
     if (state.focusTargetEnemyId === unit.id) {
       state.focusTargetEnemyId = null;
       state.focusActionsLeft = 0;
@@ -719,6 +902,45 @@ function handleFatalCheck(
       if (ally.side === 'ALLY' && ally.alive) {
         const loss = computeMoraleLoss(25, ally.traits, 'ON_ALLY_DIED', proceduralTraits);
         ally.morale = Math.max(0, ally.morale - loss);
+      }
+    }
+    // Awakening passive: Martyr's Vow (on death: living allies +40% HP, Morale 100, Master +3 CP)
+    if (hasAwakeningPassive(unit, 'martyrs_vow')) {
+      for (const ally of state.units) {
+        if (ally.side === 'ALLY' && ally.alive) {
+          const healAmt = Math.max(1, Math.round(ally.maxHp * 0.4));
+          ally.currentHp = Math.min(ally.maxHp, ally.currentHp + healAmt);
+          ally.morale = 100;
+        }
+      }
+      state.cp = Math.min(MAX_CP, state.cp + 3);
+      pushLog(
+        state,
+        `✨ ${unit.name} menggenapi Martyr's Vow! Seluruh sekutu hidup pulih +40% HP, Morale penuh 100, dan Master mendapat +3 CP!`,
+        'AWAKENING',
+      );
+    }
+
+    // Party Chemistry Tier 3 (Sumpah Darah): Amarah Saudara
+    if (getPartyChemistryInfo(unit.partyBondRuns).tier === 'SUMPAH_DARAH') {
+      const enragedNames: string[] = [];
+      for (const ally of state.units) {
+        if (
+          ally.side === 'ALLY' &&
+          ally.alive &&
+          getPartyChemistryInfo(ally.partyBondRuns).tier === 'SUMPAH_DARAH'
+        ) {
+          ally.amarahSaudaraActive = true;
+          ally.morale = 100;
+          enragedNames.push(ally.name);
+        }
+      }
+      if (enragedNames.length > 0) {
+        pushLog(
+          state,
+          `🔥 AMARAH SAUDARA! Gugurnya ${unit.name} membakar amarah ${enragedNames.join(', ')} (+20% ATK sampai battle berakhir & Morale penuh 100)!`,
+          'SYSTEM',
+        );
       }
     }
   }
@@ -781,7 +1003,7 @@ export function stepCombat(
   }
 
   if (actor.side === 'ALLY') {
-    const moraleMod = getMoraleModifiers(actor.morale);
+    const moraleMod = getEffectiveMoraleModifiers(actor);
     if (moraleMod.skipChance > 0 && rng() < moraleMod.skipChance) {
       pushLog(state, `${actor.name} Panik dan gagal bertindak!`, 'SYSTEM');
       updateCombatStatus(state);
@@ -928,7 +1150,23 @@ export function stepCombat(
       }
     };
 
+    const killsBeforeAction = actor.killsInCombat ?? 0;
     performAllyAction(false);
+
+    // Awakening passive: Scarlet Reaper (1 instant bonus attack on kill, max 1 per turn)
+    if (
+      actor.alive &&
+      hasAwakeningPassive(actor, 'scarlet_reaper') &&
+      (actor.killsInCombat ?? 0) > killsBeforeAction &&
+      state.units.some((u) => u.side === 'ENEMY' && u.alive)
+    ) {
+      pushLog(
+        state,
+        `🩸 ${actor.name} memicu Scarlet Reaper — aksi serangan bonus instan!`,
+        'AWAKENING',
+      );
+      performAllyAction(true);
+    }
 
     // Awakening passive: Phantom Tempo (25% chance to act/attack 2x in one turn)
     if (
@@ -944,6 +1182,11 @@ export function stepCombat(
         'AWAKENING',
       );
       performAllyAction(true);
+    }
+
+    // Decrement Chrono Breaker buff duration after own action completes
+    if ((actor.chronoBuffActionsLeft ?? 0) > 0) {
+      actor.chronoBuffActionsLeft = Math.max(0, (actor.chronoBuffActionsLeft ?? 0) - 1);
     }
 
     for (const enemy of state.units) {
@@ -1148,6 +1391,7 @@ export function issueMasterCommand(
     state.focusActionsLeft = 8;
     state.commandCooldownActionsLeft = 4;
     pushLog(state, `Master: Fokus Serang ke ${target.name}!`, 'COMMAND');
+    triggerChronoBreakerCommandBuff(state);
     return { ok: true, state };
   }
 
@@ -1172,6 +1416,7 @@ export function issueMasterCommand(
       state.guardFatigueStacks = currentStacks + 1;
       pushLog(state, `Master: Formasi Bertahan (+${bonusDefPct}% DEF)!`, 'COMMAND');
     }
+    triggerChronoBreakerCommandBuff(state);
     return { ok: true, state };
   }
 
@@ -1184,6 +1429,7 @@ export function issueMasterCommand(
     target.currentHp = Math.min(target.maxHp, target.currentHp + heal);
     state.commandCooldownActionsLeft = 4;
     pushLog(state, `Master melempar Potion ke ${target.name} (+${heal} HP)!`, 'COMMAND');
+    triggerChronoBreakerCommandBuff(state);
     return { ok: true, state };
   }
 

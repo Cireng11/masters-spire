@@ -1,3 +1,5 @@
+import { clampVolume, loadPreferences } from './preferences';
+
 export type SoundEffect =
   | 'click'
   | 'hit'
@@ -13,9 +15,11 @@ export type SoundEffect =
 
 type AudioCtxCtor = typeof AudioContext;
 
+const initialPrefs = loadPreferences();
 let audioCtx: AudioContext | null = null;
 let noiseBuffer: AudioBuffer | null = null;
-let muted = false;
+let muted = !initialPrefs.soundEnabled;
+let masterVolume = initialPrefs.soundVolume; // 0-100
 let unlockBound = false;
 
 function getAudioContextCtor(): AudioCtxCtor | null {
@@ -92,8 +96,9 @@ function playTone(
     osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), startTime + duration);
   }
 
+  const scaledGain = Math.max(0.0001, gain * (masterVolume / 100));
   gainNode.gain.setValueAtTime(0.0001, startTime);
-  gainNode.gain.linearRampToValueAtTime(gain, startTime + Math.min(attack, duration * 0.3));
+  gainNode.gain.linearRampToValueAtTime(scaledGain, startTime + Math.min(attack, duration * 0.3));
   gainNode.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
 
   osc.connect(gainNode);
@@ -129,9 +134,10 @@ function playNoise(
     );
   }
 
+  const scaledGain = Math.max(0.0001, opts.gain * (masterVolume / 100));
   const gainNode = ctx.createGain();
   gainNode.gain.setValueAtTime(0.0001, opts.startTime);
-  gainNode.gain.linearRampToValueAtTime(opts.gain, opts.startTime + 0.006);
+  gainNode.gain.linearRampToValueAtTime(scaledGain, opts.startTime + 0.006);
   gainNode.gain.exponentialRampToValueAtTime(0.0001, opts.startTime + opts.duration);
 
   src.connect(filter);
@@ -396,8 +402,17 @@ export const soundManager = {
   setMuted(isMuted: boolean) {
     muted = isMuted;
   },
+  isMuted(): boolean {
+    return muted;
+  },
+  setVolume(volumePercent: number) {
+    masterVolume = clampVolume(volumePercent);
+  },
+  getVolume(): number {
+    return masterVolume;
+  },
   play(sfx: SoundEffect) {
-    if (muted) return;
+    if (muted || masterVolume <= 0) return;
     const ctx = getContext();
     if (!ctx) return;
     try {

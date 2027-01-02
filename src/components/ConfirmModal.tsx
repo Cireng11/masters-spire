@@ -8,6 +8,8 @@ interface ConfirmModalProps {
   description: string;
   consequences?: string[];
   confirmLabel: string;
+  cancelLabel?: string;
+  singleStep?: boolean;
   danger?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -19,6 +21,8 @@ export function ConfirmModal({
   description,
   consequences = [],
   confirmLabel,
+  cancelLabel = 'Batal',
+  singleStep = false,
   danger = true,
   onCancel,
   onConfirm,
@@ -33,7 +37,7 @@ export function ConfirmModal({
 
   const handlePrimary = () => {
     soundManager.play('click');
-    if (step === 1) {
+    if (!singleStep && step === 1) {
       setStep(2);
       return;
     }
@@ -77,14 +81,16 @@ export function ConfirmModal({
           </ul>
         )}
 
-        <div className="mt-4 flex items-center justify-between gap-2 text-xs text-slate-400">
-          <span>Konfirmasi 2-Tap ({step}/2)</span>
-          {step === 2 && (
-            <span className="font-semibold text-[#C59B27]">
-              Tekan sekali lagi untuk mengeksekusi!
-            </span>
-          )}
-        </div>
+        {!singleStep && (
+          <div className="mt-4 flex items-center justify-between gap-2 text-xs text-slate-400">
+            <span>Konfirmasi 2-Tap ({step}/2)</span>
+            {step === 2 && (
+              <span className="font-semibold text-[#C59B27]">
+                Tekan sekali lagi untuk mengeksekusi!
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button
@@ -92,20 +98,20 @@ export function ConfirmModal({
             onClick={onCancel}
             className="min-h-[44px] rounded border border-slate-600 bg-[#0B0F19] px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-800"
           >
-            Batal
+            {cancelLabel}
           </button>
           <button
             type="button"
             onClick={handlePrimary}
             className={`min-h-[44px] rounded px-3 py-2 text-sm font-bold text-white transition ${
-              step === 1
+              !singleStep && step === 1
                 ? 'border border-[#C59B27] bg-[#C59B27]/20 text-[#C59B27] hover:bg-[#C59B27]/30'
                 : danger
                   ? 'bg-[#A61C3C] hover:bg-[#be2246]'
                   : 'bg-[#C59B27] text-[#0B0F19] hover:bg-[#d8ad31]'
             }`}
           >
-            {step === 1 ? 'Lanjutkan (1/2)' : `${confirmLabel} (2/2)`}
+            {singleStep ? confirmLabel : step === 1 ? 'Lanjutkan (1/2)' : `${confirmLabel} (2/2)`}
           </button>
         </div>
       </div>

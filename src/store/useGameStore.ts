@@ -31,18 +31,27 @@ import {
 } from '../engine/gachaEngine';
 import {
   findStrikingPartyHeroes,
-  maybeTriggerLobbyDrama,
   resolveLobbyDramaChoice,
+  suspendSuddenInstigator,
+  triggerLobbyEventOnDayChange,
 } from '../engine/lobbyDramaEngine';
+import {
+  FRICTION_DURATION_BATTLES,
+  FRICTION_TRUST_MORALE_BONUS,
+  rollNewcomerRejection,
+} from '../engine/partyChemistry';
 import {
   MAX_LEVEL,
   applyExpToHero,
   canUseDorm,
+  computeDormMoraleRecovery,
   computeHeroStats,
   expToNextLevel,
   floorExpPerHero,
   getDormCost,
   getTraitStatMult,
+  isBarracksMourning,
+  type DormMoraleRecoveryResult,
 } from '../engine/stats';
 import { synthesizeHeroes, type SynthesisResult } from '../engine/synthesis';
 import {
@@ -58,8 +67,8 @@ import {
   type ExpeditionEventOutcome,
   type GameState,
   type Hero,
-  type LobbyDramaEvent,
   type LobbyDramaOutcome,
+  type NewcomerRejectionInfo,
   type Parties,
   type PartyId,
 } from '../types';
@@ -70,9 +79,12 @@ import {
   normalizeParties,
   type DecodeSaveResult,
 } from '../utils/saveCodec';
+import { recordCompletedRun } from '../utils/bestRun';
+import { loadPreferences, savePreferences } from '../utils/preferences';
+import { soundManager } from '../utils/soundManager';
 
 export const SAVE_STORAGE_KEY = 'masters-spire-save-v1';
-export const POTION_SHOP_COST = 120;
+export const POTION_SHOP_COST = 90;
 
 const memoryStorageMap = new Map<string, string>();
 const memoryStorage: StateStorage = {
@@ -93,6 +105,7 @@ function getSafeStorage(): StateStorage {
 }
 
 function cloneInitialState(): GameState {
+  const prefs = loadPreferences();
   return {
     ...INITIAL_GAME_STATE,
     resources: { ...INITIAL_GAME_STATE.resources },
@@ -105,8 +118,13 @@ function cloneInitialState(): GameState {
     activeCombatState: null,
     activeExpeditionEvent: null,
     pendingLobbyEvent: null,
+    expeditionRunCount: 0,
     proceduralTraits: {},
-    settings: { ...INITIAL_GAME_STATE.settings },
+    settings: {
+      combatSpeed: prefs.combatSpeed,
+      soundEnabled: prefs.soundEnabled,
+      soundVolume: prefs.soundVolume,
+    },
   };
 }
 
@@ -134,7 +152,16 @@ export interface GameStore extends GameState {
   // Party management
   setActivePartyId: (partyId: PartyId) => void;
   setParty: (heroIds: string[], partyId?: PartyId) => ActionResult;
-  assignToParty: (heroId: string, targetPartyId: PartyId) => ActionResult;
+  assignToParty: (
+    heroId: string,
+    targetPartyId: PartyId,
+    rng?: () => number,
+  ) => ActionResult & { rejection?: NewcomerRejectionInfo };
+  forceAssignToParty: (
+    heroId: string,
+    targetPartyId: PartyId,
+    rejectorId: string,
+  ) => ActionResult;
   removeFromParty: (heroId: string) => ActionResult;
   togglePartyMember: (heroId: string, partyId?: PartyId) => ActionResult;
 
@@ -151,7 +178,12 @@ export interface GameStore extends GameState {
     rng?: () => number,
   ) => ActionResult<{ expGained: number; goldCost: number }>;
   synthesize: (mainHeroId: string, fodderIds: string[]) => SynthesisResult;
-  restAtDorm: () => ActionResult<{ goldCost: number; usedVoucher: boolean }>;
+  restAtDorm: () => ActionResult<{
+    goldCost: number;
+    usedVoucher: boolean;
+    isMourning: boolean;
+    recoveries: DormMoraleRecoveryResult[];
+  }>;
   buyPotion: () => ActionResult<{ goldCost: number; potions: number }>;
 
   // Lobby Drama events
@@ -159,6 +191,7 @@ export interface GameStore extends GameState {
     option: 1 | 2 | 3,
     rng?: () => number,
   ) => ActionResult<{ outcome: LobbyDramaOutcome }>;
+  suspendSuddenLobbyInstigator: () => ActionResult;
   dismissLobbyDrama: () => void;
 
   // Combat & Anti-F5 persistence
@@ -325,7 +358,19 @@ export const useGameStore = create<GameStore>()(
             reason: `Hero sudah berada di Party ${otherId}. Satu hero hanya boleh di 1 party.`,
           };
         }
+        const prevPartyIds = state.parties[targetId];
+        const nextSet = new Set(unique);
+        const removedIds = new Set(prevPartyIds.filter((id) => !nextSet.has(id)));
+        const nextRoster =
+          removedIds.size > 0
+            ? state.activeRoster.map((h) =>
+                removedIds.has(h.id)
+                  ? { ...h, partyBondRuns: 0, frictionBattles: 0, frictionRole: null }
+                  : h,
+              )
+            : state.activeRoster;
         set({
+          activeRoster: nextRoster,
           parties: {
             ...state.parties,
             [targetId]: unique,
@@ -334,7 +379,7 @@ export const useGameStore = create<GameStore>()(
         return { ok: true };
       },
 
-      assignToParty: (heroId, targetPartyId) => {
+      assignToParty: (heroId, targetPartyId, rng) => {
         const state = get();
         if (state.activeCombatState) {
           return { ok: false, reason: 'Tidak bisa mengubah party saat bertarung.' };
@@ -350,7 +395,85 @@ export const useGameStore = create<GameStore>()(
         if (state.parties[targetPartyId].length >= 4) {
           return { ok: false, reason: `Party ${targetPartyId} sudah penuh (maksimal 4 hero).` };
         }
+
+        const wasInOtherParty = state.parties[otherId].includes(heroId);
+        const candidateHero: Hero = wasInOtherParty ? { ...hero, partyBondRuns: 0 } : hero;
+        const targetPartyHeroes = state.parties[targetPartyId]
+          .map((id) => state.activeRoster.find((h) => h.id === id && h.status === 'ALIVE'))
+          .filter((h): h is Hero => Boolean(h));
+
+        const rejection = rollNewcomerRejection(
+          candidateHero,
+          targetPartyHeroes,
+          targetPartyId,
+          rng,
+        );
+        if (rejection) {
+          return {
+            ok: false,
+            reason: `⚠️ ${rejection.rejectorName} menolak kehadiran ${rejection.newcomerName} di Party ${targetPartyId}!`,
+            rejection,
+          };
+        }
+
+        const nextRoster = wasInOtherParty
+          ? state.activeRoster.map((h) =>
+              h.id === heroId
+                ? { ...h, partyBondRuns: 0, frictionBattles: 0, frictionRole: null }
+                : h,
+            )
+          : state.activeRoster;
+
         set({
+          activeRoster: nextRoster,
+          parties: {
+            ...state.parties,
+            [otherId]: state.parties[otherId].filter((id) => id !== heroId),
+            [targetPartyId]: [...state.parties[targetPartyId], heroId],
+          },
+        });
+        return { ok: true };
+      },
+
+      forceAssignToParty: (heroId, targetPartyId, rejectorId) => {
+        const state = get();
+        if (state.activeCombatState) {
+          return { ok: false, reason: 'Tidak bisa mengubah party saat bertarung.' };
+        }
+        const hero = state.activeRoster.find((h) => h.id === heroId && h.status === 'ALIVE');
+        if (!hero) {
+          return { ok: false, reason: 'Hero tidak valid atau sudah gugur.' };
+        }
+        const otherId: PartyId = targetPartyId === 1 ? 2 : 1;
+        if (state.parties[targetPartyId].includes(heroId)) {
+          return { ok: true };
+        }
+        if (state.parties[targetPartyId].length >= 4) {
+          return { ok: false, reason: `Party ${targetPartyId} sudah penuh (maksimal 4 hero).` };
+        }
+
+        const nextRoster = state.activeRoster.map((h) => {
+          if (h.id === heroId) {
+            return {
+              ...h,
+              partyBondRuns: 0,
+              frictionBattles: FRICTION_DURATION_BATTLES,
+              frictionRole: 'rejected' as const,
+            };
+          }
+          if (h.id === rejectorId && h.status === 'ALIVE') {
+            return {
+              ...h,
+              frictionBattles: FRICTION_DURATION_BATTLES,
+              frictionRole: 'rejector' as const,
+              morale: Math.max(0, h.morale - 10),
+            };
+          }
+          return h;
+        });
+
+        set({
+          activeRoster: nextRoster,
           parties: {
             ...state.parties,
             [otherId]: state.parties[otherId].filter((id) => id !== heroId),
@@ -365,7 +488,17 @@ export const useGameStore = create<GameStore>()(
         if (state.activeCombatState) {
           return { ok: false, reason: 'Tidak bisa mengubah party saat bertarung.' };
         }
+        const inAnyParty =
+          state.parties[1].includes(heroId) || state.parties[2].includes(heroId);
+        const nextRoster = inAnyParty
+          ? state.activeRoster.map((h) =>
+              h.id === heroId
+                ? { ...h, partyBondRuns: 0, frictionBattles: 0, frictionRole: null }
+                : h,
+            )
+          : state.activeRoster;
         set({
+          activeRoster: nextRoster,
           parties: {
             1: state.parties[1].filter((id) => id !== heroId),
             2: state.parties[2].filter((id) => id !== heroId),
@@ -558,13 +691,16 @@ export const useGameStore = create<GameStore>()(
           },
           activeRoster: nextRoster,
         };
-        const triggeredDrama: LobbyDramaEvent | null = maybeTriggerLobbyDrama(snapshotForDrama, rng);
+        const { nextState: afterDayEvent } = triggerLobbyEventOnDayChange(snapshotForDrama, rng);
 
         set({
-          dayCount: nextDay,
-          resources: snapshotForDrama.resources,
-          activeRoster: nextRoster,
-          pendingLobbyEvent: triggeredDrama,
+          dayCount: afterDayEvent.dayCount,
+          resources: afterDayEvent.resources,
+          activeRoster: afterDayEvent.activeRoster,
+          parties: afterDayEvent.parties,
+          fallenRoster: afterDayEvent.fallenRoster,
+          inventory: afterDayEvent.inventory ?? state.inventory ?? [],
+          pendingLobbyEvent: afterDayEvent.pendingLobbyEvent ?? null,
         });
 
         return { ok: true, expGained, goldCost };
@@ -600,14 +736,19 @@ export const useGameStore = create<GameStore>()(
           return { ok: false, reason: 'Gold tidak cukup untuk istirahat di Dorm.' };
         }
 
+        const isMourning = isBarracksMourning(state.fallenRoster, state.dayCount);
+        const recoveries: DormMoraleRecoveryResult[] = [];
+
         const restoredRoster = state.activeRoster.map((hero) => {
           if (hero.status !== 'ALIVE') return hero;
           const arch = ARCHETYPE_BY_ID[hero.archetypeId];
           const maxHp = arch ? computeHeroStats(hero, arch).maxHp : hero.currentHp;
+          const rec = computeDormMoraleRecovery(hero, maxHp, isMourning);
+          recoveries.push(rec);
           return {
             ...hero,
             currentHp: maxHp,
-            morale: Math.min(100, hero.morale + 20),
+            morale: rec.afterMorale,
           };
         });
 
@@ -620,7 +761,7 @@ export const useGameStore = create<GameStore>()(
           activeRoster: restoredRoster,
         });
 
-        return { ok: true, goldCost, usedVoucher };
+        return { ok: true, goldCost, usedVoucher, isMourning, recoveries };
       },
 
       buyPotion: () => {
@@ -658,6 +799,19 @@ export const useGameStore = create<GameStore>()(
           pendingLobbyEvent: res.nextState.pendingLobbyEvent ?? null,
         });
         return { ok: true, outcome: res.outcome };
+      },
+
+      suspendSuddenLobbyInstigator: () => {
+        const state = get();
+        const res = suspendSuddenInstigator(extractGameState(state));
+        if (!res.ok) {
+          return { ok: false, reason: res.reason ?? 'Gagal menskors pelaku.' };
+        }
+        set({
+          activeRoster: res.nextState.activeRoster,
+          pendingLobbyEvent: res.nextState.pendingLobbyEvent ?? null,
+        });
+        return { ok: true };
       },
 
       dismissLobbyDrama: () => {
@@ -722,6 +876,7 @@ export const useGameStore = create<GameStore>()(
           activeRoster: res.nextState.activeRoster,
           activeCombatState: res.nextState.activeCombatState,
           activeExpeditionEvent: res.nextState.activeExpeditionEvent ?? null,
+          expeditionRunCount: (state.expeditionRunCount ?? 0) + 1,
         });
 
         return {
@@ -759,10 +914,14 @@ export const useGameStore = create<GameStore>()(
           ...extractGameState(state),
           activeExpeditionEvent: null,
         };
-        const triggeredDrama = maybeTriggerLobbyDrama(snapshot, rng);
+        const { nextState: afterDayEvent } = triggerLobbyEventOnDayChange(snapshot, rng);
         set({
           activeExpeditionEvent: null,
-          pendingLobbyEvent: state.pendingLobbyEvent ?? triggeredDrama,
+          activeRoster: afterDayEvent.activeRoster,
+          parties: afterDayEvent.parties,
+          fallenRoster: afterDayEvent.fallenRoster,
+          inventory: afterDayEvent.inventory ?? state.inventory ?? [],
+          pendingLobbyEvent: state.pendingLobbyEvent ?? afterDayEvent.pendingLobbyEvent ?? null,
         });
       },
 
@@ -833,9 +992,9 @@ export const useGameStore = create<GameStore>()(
               : floorExpPerHero(combat.floor, combat.isFirstClear)
             : 0);
 
-        const allyUnitMap = new Map(
-          combat.units.filter((u) => u.side === 'ALLY').map((u) => [u.id, u]),
-        );
+        const allyUnits = combat.units.filter((u) => u.side === 'ALLY');
+        const foughtWithPartner = allyUnits.length >= 2;
+        const allyUnitMap = new Map(allyUnits.map((u) => [u.id, u]));
 
         const nextActiveRoster: Hero[] = [];
         const newlyFallen: Hero[] = [];
@@ -865,11 +1024,28 @@ export const useGameStore = create<GameStore>()(
             continue;
           }
 
+          let nextMorale = isVictory ? Math.min(100, unit.morale + 10) : unit.morale;
+          let nextFrictionBattles = hero.frictionBattles ?? 0;
+          let nextFrictionRole = hero.frictionRole ?? null;
+          if (foughtWithPartner && nextFrictionBattles > 0) {
+            nextFrictionBattles -= 1;
+            if (nextFrictionBattles <= 0) {
+              nextFrictionBattles = 0;
+              nextFrictionRole = null;
+              nextMorale = Math.min(100, nextMorale + FRICTION_TRUST_MORALE_BONUS);
+            }
+          }
+
           let updated: Hero = {
             ...hero,
             currentHp: unit.currentHp,
-            morale: isVictory ? Math.min(100, unit.morale + 10) : unit.morale,
+            morale: nextMorale,
             killCount: hero.killCount + (unit.killsInCombat ?? 0),
+            partyBondRuns: foughtWithPartner
+              ? (hero.partyBondRuns ?? 0) + 1
+              : (hero.partyBondRuns ?? 0),
+            frictionBattles: nextFrictionBattles,
+            frictionRole: nextFrictionRole,
             ...(unit.isAwakened
               ? {
                   isAwakened: true,
@@ -918,6 +1094,8 @@ export const useGameStore = create<GameStore>()(
             : state.highestFloorCleared;
         const voucherGranted =
           !zone && isVictory && combat.isFirstClear && combat.floor === 5;
+        const isFirstF10Clear =
+          !zone && isVictory && combat.isFirstClear && combat.floor === 10;
 
         const postCombatSnapshot: GameState = {
           ...extractGameState(state),
@@ -935,19 +1113,22 @@ export const useGameStore = create<GameStore>()(
           inventory: nextInventory,
           activeCombatState: null,
         };
-        const triggeredDrama = maybeTriggerLobbyDrama(postCombatSnapshot, rng);
+        if (isFirstF10Clear) {
+          recordCompletedRun(state.dayCount, postCombatSnapshot.fallenRoster.length);
+        }
+        const { nextState: afterDayEvent } = triggerLobbyEventOnDayChange(postCombatSnapshot, rng);
 
         set({
-          resources: postCombatSnapshot.resources,
-          potions: postCombatSnapshot.potions,
+          resources: afterDayEvent.resources,
+          potions: afterDayEvent.potions,
           highestFloorCleared: nextHighestFloor,
-          dormFreeVoucher: postCombatSnapshot.dormFreeVoucher,
-          activeRoster: nextActiveRoster,
-          parties: nextParties,
-          fallenRoster: postCombatSnapshot.fallenRoster,
-          inventory: nextInventory,
+          dormFreeVoucher: afterDayEvent.dormFreeVoucher,
+          activeRoster: afterDayEvent.activeRoster,
+          parties: afterDayEvent.parties,
+          fallenRoster: afterDayEvent.fallenRoster,
+          inventory: afterDayEvent.inventory ?? nextInventory,
           activeCombatState: null,
-          pendingLobbyEvent: state.pendingLobbyEvent ?? triggeredDrama,
+          pendingLobbyEvent: state.pendingLobbyEvent ?? afterDayEvent.pendingLobbyEvent ?? null,
         });
 
         return {
@@ -971,8 +1152,17 @@ export const useGameStore = create<GameStore>()(
       },
 
       updateSettings: (partial) => {
+        const saved = savePreferences(partial);
+        soundManager.setMuted(!saved.soundEnabled);
+        soundManager.setVolume(saved.soundVolume);
         set((state) => ({
-          settings: { ...state.settings, ...partial },
+          settings: {
+            ...state.settings,
+            ...partial,
+            combatSpeed: saved.combatSpeed,
+            soundEnabled: saved.soundEnabled,
+            soundVolume: saved.soundVolume,
+          },
         }));
       },
 
@@ -998,14 +1188,29 @@ export const useGameStore = create<GameStore>()(
           return currentState;
         }
         const raw = persistedState as Partial<GameState> & { partyIds?: string[] };
-        const { partyIds: legacyPartyIds, parties: rawParties, activePartyId, potions, activeCombatState, ...rest } =
-          raw;
+        const {
+          partyIds: legacyPartyIds,
+          parties: rawParties,
+          activePartyId,
+          potions,
+          activeCombatState,
+          expeditionRunCount,
+          settings: rawSettings,
+          ...rest
+        } = raw;
+        const prefs = loadPreferences();
         return {
           ...currentState,
           ...rest,
           parties: normalizeParties(rawParties, legacyPartyIds),
           activePartyId: activePartyId === 2 ? 2 : 1,
           potions: typeof potions === 'number' ? potions : INITIAL_POTIONS,
+          expeditionRunCount: typeof expeditionRunCount === 'number' ? expeditionRunCount : 0,
+          settings: {
+            combatSpeed: prefs.combatSpeed ?? rawSettings?.combatSpeed ?? 1,
+            soundEnabled: prefs.soundEnabled ?? rawSettings?.soundEnabled ?? true,
+            soundVolume: prefs.soundVolume ?? rawSettings?.soundVolume ?? 100,
+          },
           activeCombatState: activeCombatState
             ? {
                 ...activeCombatState,

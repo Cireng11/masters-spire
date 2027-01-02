@@ -142,6 +142,9 @@ const HeroSchema = z.object({
   isAwakened: z.boolean().optional(),
   awakeningPassiveId: z.string().min(1).nullable().optional(),
   strikeUntilDay: z.number().int().min(1).optional(),
+  partyBondRuns: z.number().int().min(0).optional(),
+  frictionBattles: z.number().int().min(0).optional(),
+  frictionRole: z.enum(['rejected', 'rejector']).nullable().optional(),
   equipment: HeroEquipmentSchema.optional(),
   status: z.enum(['ALIVE', 'DEAD', 'SYNTHESIZED']),
   killCount: z.number().int().min(0),
@@ -167,13 +170,17 @@ const LobbyDramaOutcomeSchema = z.object({
 
 const LobbyDramaEventSchema = z.object({
   id: z.string().min(1),
-  type: z.enum(['brawl', 'strike']),
+  type: z.enum(['brawl', 'strike', 'sudden_brawl', 'sudden_duel']),
   day: z.number().int().min(1),
   instigatorId: z.string().min(1),
   targetId: z.string().min(1).optional(),
   affectedHeroIds: z.array(z.string().min(1)),
   title: z.string().min(1),
   description: z.string(),
+  isSudden: z.boolean().optional(),
+  duelChronicle: z.array(z.string()).optional(),
+  canSuspendInstigator: z.boolean().optional(),
+  instigatorSuspended: z.boolean().optional(),
   outcome: LobbyDramaOutcomeSchema.nullable().optional(),
 });
 
@@ -206,6 +213,12 @@ const CombatUnitSnapshotSchema = z.object({
   awakeningPassiveId: z.string().min(1).nullable().optional(),
   defierUsed: z.boolean().optional(),
   awakenedThisCombat: z.boolean().optional(),
+  ironRetributionStacks: z.number().int().min(0).max(5).optional(),
+  chronoBuffActionsLeft: z.number().int().min(0).max(3).optional(),
+  partyBondRuns: z.number().int().min(0).optional(),
+  amarahSaudaraActive: z.boolean().optional(),
+  frictionBattles: z.number().int().min(0).optional(),
+  frictionRole: z.enum(['rejected', 'rejector']).nullable().optional(),
   enemyMechanic: z
     .enum(['CRUSHING_SLAM', 'POISON', 'ENEMY_HEAL', 'AOE_2_70PCT', 'WARDEN_PHASE2_AOE'])
     .optional(),
@@ -271,10 +284,12 @@ export const GameStateSchema = z.object({
   activeCombatState: ActiveCombatStateSchema.nullable(),
   activeExpeditionEvent: ActiveExpeditionEventSchema.nullable().optional(),
   pendingLobbyEvent: LobbyDramaEventSchema.nullable().optional(),
+  expeditionRunCount: z.number().int().min(0).optional(),
   proceduralTraits: z.record(z.string(), TraitDefinitionSchema).optional(),
   settings: z.object({
     combatSpeed: z.union([z.literal(1), z.literal(2)]),
     soundEnabled: z.boolean(),
+    soundVolume: z.number().min(0).max(100).optional(),
   }),
 });
 
@@ -315,8 +330,13 @@ export function extractGameState(state: GameState): GameState {
     activeCombatState: state.activeCombatState,
     activeExpeditionEvent: state.activeExpeditionEvent ?? null,
     pendingLobbyEvent: state.pendingLobbyEvent ?? null,
+    expeditionRunCount: state.expeditionRunCount ?? 0,
     proceduralTraits: state.proceduralTraits ?? {},
-    settings: { ...state.settings },
+    settings: {
+      combatSpeed: state.settings.combatSpeed,
+      soundEnabled: state.settings.soundEnabled,
+      soundVolume: state.settings.soundVolume ?? 100,
+    },
   };
 }
 
@@ -378,6 +398,12 @@ export function decodeSave(raw: string): DecodeSaveResult {
 
   const state: GameState = {
     ...rest,
+    activeRoster: rest.activeRoster.map((h) => ({
+      ...h,
+      partyBondRuns: h.partyBondRuns ?? 0,
+      frictionBattles: h.frictionBattles ?? 0,
+      frictionRole: h.frictionRole ?? null,
+    })),
     parties: normalizeParties(rawParties, legacyPartyIds),
     activePartyId: (activePartyId ?? 1) as PartyId,
     potions: typeof potions === 'number' ? potions : INITIAL_POTIONS,
@@ -390,7 +416,13 @@ export function decodeSave(raw: string): DecodeSaveResult {
       : null,
     activeExpeditionEvent: rest.activeExpeditionEvent ?? null,
     pendingLobbyEvent: rest.pendingLobbyEvent ?? null,
+    expeditionRunCount: rest.expeditionRunCount ?? 0,
     proceduralTraits: rest.proceduralTraits ?? {},
+    settings: {
+      combatSpeed: rest.settings.combatSpeed,
+      soundEnabled: rest.settings.soundEnabled,
+      soundVolume: rest.settings.soundVolume ?? 100,
+    },
   };
   return { ok: true, state };
 }

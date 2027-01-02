@@ -2,21 +2,18 @@ import { useMemo, useState } from 'react';
 import {
   BedDouble,
   Compass,
-  Download,
   Dumbbell,
   Flame,
   FlaskConical,
   Lock,
-  RotateCcw,
+  Settings,
   ShieldAlert,
   Sparkles,
   Swords,
   Trophy,
-  Upload,
   Users,
 } from 'lucide-react';
 import { HeroCard, rarityColor, rarityStars } from '../components/HeroCard';
-import { ConfirmModal } from '../components/ConfirmModal';
 import { ARCHETYPE_BY_ID } from '../data/archetypes';
 import { EXPEDITION_ZONES } from '../data/expeditions';
 import { FLOORS } from '../data/floors';
@@ -30,6 +27,7 @@ import {
 } from '../engine/stats';
 import { POTION_SHOP_COST, useGameStore } from '../store/useGameStore';
 import type { Hero, PartyId } from '../types';
+import { loadBestRun } from '../utils/bestRun';
 import { soundManager } from '../utils/soundManager';
 
 function computePartyPower(heroes: Hero[]): number {
@@ -44,9 +42,10 @@ function computePartyPower(heroes: Hero[]): number {
 interface LobbyProps {
   onNavigate: (tab: 'lobby' | 'roster' | 'fallen') => void;
   onOpenVictory?: () => void;
+  onOpenSettings?: () => void;
 }
 
-export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
+export function Lobby({ onNavigate, onOpenVictory, onOpenSettings }: LobbyProps) {
   const dayCount = useGameStore((s) => s.dayCount);
   const resources = useGameStore((s) => s.resources);
   const highestFloorCleared = useGameStore((s) => s.highestFloorCleared);
@@ -63,18 +62,18 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
   const buyPotion = useGameStore((s) => s.buyPotion);
   const startFloor = useGameStore((s) => s.startFloor);
   const startExpedition = useGameStore((s) => s.startExpedition);
-  const exportSave = useGameStore((s) => s.exportSave);
-  const importSave = useGameStore((s) => s.importSave);
-  const resetGame = useGameStore((s) => s.resetGame);
 
   const [expeditionTab, setExpeditionTab] = useState<'tower' | 'ruins'>('tower');
   const [selectedFloor, setSelectedFloor] = useState(() => Math.min(10, highestFloorCleared + 1));
   const [trainHeroId, setTrainHeroId] = useState('');
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
   const [lastPulled, setLastPulled] = useState<Hero[]>([]);
-  const [saveOpen, setSaveOpen] = useState(false);
-  const [saveText, setSaveText] = useState('');
-  const [resetOpen, setResetOpen] = useState(false);
+
+  const bestRun = useMemo(
+    () => loadBestRun(),
+    // Re-read when clear progress or day resets
+    [highestFloorCleared, dayCount],
+  );
 
   const aliveRoster = useMemo(
     () => activeRoster.filter((h) => h.status === 'ALIVE'),
@@ -175,11 +174,22 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
       return;
     }
     soundManager.play('heal');
-    flash(
-      res.usedVoucher
-        ? 'Dorm Voucher digunakan! Semua hero pulih 100% HP & +20 Morale.'
-        : `Semua hero pulih 100% HP & +20 Morale (-${res.goldCost} Gold).`,
-    );
+    const notable = res.recoveries
+      .filter((r) => r.actualGain > 0 || r.reasons.length > 0)
+      .slice(0, 4)
+      .map((r) => {
+        const tags = r.reasons.length > 0 ? ` (${r.reasons.join(', ')})` : '';
+        return `${r.heroName} +${r.actualGain} Morale${tags}`;
+      });
+    const extraCount = Math.max(0, res.recoveries.length - notable.length);
+    const detailText =
+      notable.length > 0
+        ? ` | ${notable.join(' • ')}${extraCount > 0 ? ` • +${extraCount} lainnya` : ''}`
+        : '';
+    const prefix = res.usedVoucher
+      ? 'Dorm Voucher digunakan! Semua hero pulih 100% HP.'
+      : `Istirahat Dorm (-${res.goldCost} Gold): Semua hero pulih 100% HP.`;
+    flash(`${prefix}${res.isMourning ? ' [Barak Berduka ×0.5]' : ''}${detailText}`);
   };
 
   const handleBuyPotion = () => {
@@ -208,24 +218,6 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
       return;
     }
     soundManager.play('command');
-  };
-
-  const handleExport = () => {
-    const encoded = exportSave();
-    setSaveText(encoded);
-    navigator.clipboard?.writeText(encoded).catch(() => {});
-    flash('Save string diekspor (disalin jika clipboard diizinkan).');
-  };
-
-  const handleImport = () => {
-    const res = importSave(saveText);
-    if (!res.ok) {
-      flash(res.error, 'err');
-      return;
-    }
-    soundManager.play('victory');
-    setSaveOpen(false);
-    flash('Save berhasil dimuat!');
   };
 
   return (
@@ -308,7 +300,16 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                   Reruntuhan Luar (Grind &amp; Loot)
                 </button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {bestRun && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded border border-amber-400/50 bg-amber-500/10 px-2 py-0.5 text-[11px] font-bold text-amber-200"
+                    title={`Best Run: Rank ${bestRun.bestRank} • ${bestRun.bestDays} Hari • ${bestRun.fewestDeaths} Gugur`}
+                  >
+                    <Trophy className="h-3 w-3 text-amber-300" />
+                    Best: {bestRun.bestRank} ({bestRun.bestDays}H / {bestRun.fewestDeaths}💀)
+                  </span>
+                )}
                 {highestFloorCleared === 10 && onOpenVictory && (
                   <button
                     type="button"
@@ -319,7 +320,7 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                     className="inline-flex items-center gap-1 rounded border border-amber-400/60 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:bg-amber-500/25"
                   >
                     <Trophy className="h-3 w-3" />
-                    Lihat Rekor Kemenangan
+                    Ascension Chronicle
                   </button>
                 )}
                 <span className="text-xs text-slate-400">
@@ -441,7 +442,7 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                         TIER II — DEEP SPIRE (Lonjakan Bahaya)
                       </span>
                       <span className="text-[10px] font-semibold text-rose-300/90">
-                        Musuh 1.46× • Wajib Equipment
+                        Musuh 1.42× • Wajib Equipment
                       </span>
                     </div>
                     <div className="grid grid-cols-5 gap-1.5">
@@ -481,7 +482,7 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
                       </span>
                       {floorDef.floor >= 6 && (
                         <span className="rounded border border-[#A61C3C]/70 bg-[#A61C3C]/20 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200">
-                          TIER II • 1.46×
+                          TIER II • 1.42×
                         </span>
                       )}
                       <span className="text-xs text-slate-400">
@@ -766,7 +767,7 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
               )}
             </div>
             <p className="text-xs text-slate-400">
-              Pulihkan 100% HP & +20 Morale seluruh roster aktif (+0 Hari).
+              Pulihkan 100% HP & Morale sesuai Trait/kondisi seluruh roster aktif (+0 Hari).
             </p>
             <button
               type="button"
@@ -807,7 +808,7 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
             </button>
           </div>
 
-          {/* 4. Synthesis Chamber shortcut + Save Tools */}
+          {/* 4. Synthesis Chamber shortcut + Settings shortcut */}
           <div className="rounded-lg border border-slate-700/80 bg-[#1B2230] p-4">
             <button
               type="button"
@@ -815,73 +816,27 @@ export function Lobby({ onNavigate, onOpenVictory }: LobbyProps) {
               className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded border border-[#A61C3C]/70 bg-[#A61C3C]/15 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-[#A61C3C]/25"
             >
               <Flame className="h-4 w-4 text-[#A61C3C]" />
-              Buka Synthesis Chamber & Roster
+              Buka Synthesis Chamber &amp; Roster
             </button>
 
-            <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-700/60 pt-3">
-              <button
-                type="button"
-                onClick={() => setSaveOpen((v) => !v)}
-                className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Export / Import Save
-              </button>
-              <button
-                type="button"
-                onClick={() => setResetOpen(true)}
-                className="flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset Run
-              </button>
-            </div>
-
-            {saveOpen && (
-              <div className="mt-3 space-y-2 rounded border border-slate-700 bg-[#0B0F19] p-2.5">
-                <textarea
-                  rows={3}
-                  value={saveText}
-                  onChange={(e) => setSaveText(e.target.value)}
-                  placeholder="Tempel Base64 save string di sini untuk Import, atau klik Export..."
-                  className="w-full rounded border border-slate-700 bg-[#1B2230] p-2 font-mono text-[11px] text-slate-200"
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExport}
-                    className="flex items-center justify-center gap-1 rounded border border-slate-600 bg-[#1B2230] py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                  >
-                    <Download className="h-3.5 w-3.5" /> Export
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleImport}
-                    className="flex items-center justify-center gap-1 rounded bg-[#C59B27] py-1.5 text-xs font-bold text-[#0B0F19] hover:bg-[#d8ad31]"
-                  >
-                    <Upload className="h-3.5 w-3.5" /> Import
-                  </button>
-                </div>
+            {onOpenSettings && (
+              <div className="mt-3 border-t border-slate-700/60 pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.play('click');
+                    onOpenSettings();
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded border border-slate-700 bg-[#0B0F19] py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-white"
+                >
+                  <Settings className="h-3.5 w-3.5 text-[#C59B27]" />
+                  Pengaturan Audio, Save &amp; Reset Run
+                </button>
               </div>
             )}
           </div>
         </section>
       </div>
-
-      <ConfirmModal
-        open={resetOpen}
-        title="Reset Seluruh Progres?"
-        description="Semua hero, resource, dan riwayat Hall of the Fallen akan dihapus dan dimulai ulang dari Hari 1."
-        consequences={['Aksi ini tidak dapat dibatalkan kecuali Anda memiliki backup Save String.']}
-        confirmLabel="Reset Run"
-        onCancel={() => setResetOpen(false)}
-        onConfirm={() => {
-          resetGame();
-          setResetOpen(false);
-          setLastPulled([]);
-          flash('Game direset ke Hari 1.');
-        }}
-      />
     </div>
   );
 }

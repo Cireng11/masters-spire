@@ -16,15 +16,18 @@ import {
   emergencyRecruit,
   summonHeroes,
 } from '../src/engine/gachaEngine';
+import { FRICTION_TRUST_MORALE_BONUS } from '../src/engine/partyChemistry';
 import {
   MAX_LEVEL,
   applyExpToHero,
   canUseDorm,
+  computeDormMoraleRecovery,
   computeHeroStats,
   expToNextLevel,
   floorExpPerHero,
   getDormCost,
   getTraitStatMult,
+  isBarracksMourning,
   isHeroOnStrike,
 } from '../src/engine/stats';
 import { synthesizeHeroes } from '../src/engine/synthesis';
@@ -74,13 +77,15 @@ function createInitialState(): GameState {
 function heroScore(hero: Hero): number {
   const moraleBonus = hero.morale >= 80 ? 25 : hero.morale >= 40 ? 10 : -40;
   const traitBonus = hero.traits.includes('Jenius') ? 15 : 0;
+  const bondBonus = Math.min(12, hero.partyBondRuns ?? 0) * 12;
   return (
     hero.rarity * 1000 +
     hero.level * 60 +
     hero.synthBonusHp +
     hero.synthBonusAtk * 2 +
     moraleBonus +
-    traitBonus
+    traitBonus +
+    bondBonus
   );
 }
 
@@ -239,14 +244,16 @@ function restAtDorm(state: GameState): GameState {
   const cost = getDormCost(state.activeRoster, usedVoucher);
   if (state.resources.gold < cost) return state;
 
+  const isMourning = isBarracksMourning(state.fallenRoster, state.dayCount);
   const restoredRoster = state.activeRoster.map((hero) => {
     if (hero.status !== 'ALIVE') return hero;
     const arch = ARCHETYPE_BY_ID[hero.archetypeId];
     const maxHp = arch ? computeHeroStats(hero, arch).maxHp : hero.currentHp;
+    const rec = computeDormMoraleRecovery(hero, maxHp, isMourning);
     return {
       ...hero,
       currentHp: maxHp,
-      morale: Math.min(100, hero.morale + 20),
+      morale: rec.afterMorale,
     };
   });
 
@@ -477,9 +484,9 @@ function resolveCombatIntoState(
       : floorExpPerHero(combat.floor, combat.isFirstClear)
     : 0;
 
-  const allyUnitMap = new Map(
-    combat.units.filter((u) => u.side === 'ALLY').map((u) => [u.id, u]),
-  );
+  const allyUnits = combat.units.filter((u) => u.side === 'ALLY');
+  const foughtWithPartner = allyUnits.length >= 2;
+  const allyUnitMap = new Map(allyUnits.map((u) => [u.id, u]));
 
   const nextActiveRoster: Hero[] = [];
   const newlyFallen: Hero[] = [];
@@ -510,10 +517,27 @@ function resolveCombatIntoState(
       continue;
     }
 
+    let nextMorale = isVictory ? Math.min(100, unit.morale + 10) : unit.morale;
+    let nextFrictionBattles = hero.frictionBattles ?? 0;
+    let nextFrictionRole = hero.frictionRole ?? null;
+    if (foughtWithPartner && nextFrictionBattles > 0) {
+      nextFrictionBattles -= 1;
+      if (nextFrictionBattles <= 0) {
+        nextFrictionBattles = 0;
+        nextFrictionRole = null;
+        nextMorale = Math.min(100, nextMorale + FRICTION_TRUST_MORALE_BONUS);
+      }
+    }
+
     let updated: Hero = {
       ...hero,
       currentHp: unit.currentHp,
-      morale: isVictory ? Math.min(100, unit.morale + 10) : unit.morale,
+      morale: nextMorale,
+      partyBondRuns: foughtWithPartner
+        ? (hero.partyBondRuns ?? 0) + 1
+        : (hero.partyBondRuns ?? 0),
+      frictionBattles: nextFrictionBattles,
+      frictionRole: nextFrictionRole,
       ...(unit.isAwakened
         ? {
             isAwakened: true,
@@ -920,7 +944,7 @@ function main() {
 
   console.log('======================================================================');
   console.log(
-    `  MASTER'S SPIRE v1.1 — AUTO-BALANCE SIMULATION (${TOTAL_RUNS} RUNS | ${elapsedMs}ms)`,
+    `  MASTER'S SPIRE v1.3 — AUTO-BALANCE SIMULATION (${TOTAL_RUNS} RUNS | ${elapsedMs}ms)`,
   );
   console.log('======================================================================');
   console.log('');

@@ -145,13 +145,25 @@ export interface Hero {
   isAwakened?: boolean;
   awakeningPassiveId?: string | null;
   strikeUntilDay?: number;
+  partyBondRuns?: number;
+  frictionBattles?: number;
+  frictionRole?: 'rejected' | 'rejector' | null;
   equipment?: HeroEquipment;
   status: 'ALIVE' | 'DEAD' | 'SYNTHESIZED';
   killCount: number;
   deathInfo?: { floor: number; killedBy: string; day: number; locationLabel?: string };
 }
 
-export type LobbyDramaType = 'brawl' | 'strike';
+export interface NewcomerRejectionInfo {
+  newcomerId: string;
+  newcomerName: string;
+  rejectorId: string;
+  rejectorName: string;
+  targetPartyId: PartyId;
+  chance: number;
+}
+
+export type LobbyDramaType = 'brawl' | 'strike' | 'sudden_brawl' | 'sudden_duel';
 
 export interface LobbyDramaOutcome {
   option: 1 | 2 | 3;
@@ -172,6 +184,10 @@ export interface LobbyDramaEvent {
   affectedHeroIds: string[];
   title: string;
   description: string;
+  isSudden?: boolean;
+  duelChronicle?: string[];
+  canSuspendInstigator?: boolean;
+  instigatorSuspended?: boolean;
   outcome?: LobbyDramaOutcome | null;
 }
 
@@ -212,6 +228,12 @@ export interface CombatUnitSnapshot {
   awakeningPassiveId?: string | null;
   defierUsed?: boolean;
   awakenedThisCombat?: boolean;
+  ironRetributionStacks?: number;
+  chronoBuffActionsLeft?: number;
+  partyBondRuns?: number;
+  amarahSaudaraActive?: boolean;
+  frictionBattles?: number;
+  frictionRole?: 'rejected' | 'rejector' | null;
   enemyMechanic?: EnemyMechanic;
   equipmentEffects?: EquipmentEffect[];
   isCharging?: boolean;
@@ -265,8 +287,9 @@ export interface GameState {
   activeCombatState: ActiveCombatState | null;
   activeExpeditionEvent?: ActiveExpeditionEvent | null;
   pendingLobbyEvent?: LobbyDramaEvent | null;
+  expeditionRunCount?: number;
   proceduralTraits?: Record<string, TraitDefinition>; // Backlog v1.1 save-safe map
-  settings: { combatSpeed: 1 | 2; soundEnabled: boolean };
+  settings: { combatSpeed: 1 | 2; soundEnabled: boolean; soundVolume?: number };
 }
 
 export const INITIAL_GAME_STATE: GameState = {
@@ -285,8 +308,9 @@ export const INITIAL_GAME_STATE: GameState = {
   activeCombatState: null,
   activeExpeditionEvent: null,
   pendingLobbyEvent: null,
+  expeditionRunCount: 0,
   proceduralTraits: {},
-  settings: { combatSpeed: 1, soundEnabled: true },
+  settings: { combatSpeed: 1, soundEnabled: true, soundVolume: 100 },
 };
 
 export function getActivePartyIds(state: Pick<GameState, 'parties' | 'activePartyId'>): string[] {

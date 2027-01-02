@@ -104,26 +104,26 @@ describe('stats formulas', () => {
       spd: 11 + Math.floor(5 / 3),
     });
 
-    // Floor 5 (Tier I: 1.00x) vs Floor 6 (Tier II: 1.46x)
+    // Floor 5 (Tier I: 1.00x) vs Floor 6 (Tier II: 1.42x)
     const f5Melee = enemyScaling(5, 'MELEE');
     const f6Melee = enemyScaling(6, 'MELEE');
     const scale6 = 1 + 0.34 * 5;
     expect(f6Melee).toEqual({
-      maxHp: Math.round(75 * scale6 * 1.46),
-      atk: Math.round(18 * scale6 * 1.46),
-      def: Math.round(7 * scale6 * 1.46),
+      maxHp: Math.round(75 * scale6 * 1.42),
+      atk: Math.round(18 * scale6 * 1.42),
+      def: Math.round(7 * scale6 * 1.42),
       spd: 9 + Math.floor(6 / 2),
     });
-    expect(f6Melee.maxHp / f5Melee.maxHp).toBeGreaterThan(1.6);
-    expect(f6Melee.atk / f5Melee.atk).toBeGreaterThan(1.6);
-    expect(f6Melee.def / f5Melee.def).toBeGreaterThan(1.6);
+    expect(f6Melee.maxHp / f5Melee.maxHp).toBeGreaterThan(1.55);
+    expect(f6Melee.atk / f5Melee.atk).toBeGreaterThan(1.55);
+    expect(f6Melee.def / f5Melee.def).toBeGreaterThan(1.55);
 
     const f10Boss = enemyScaling(10, 'BOSS');
     const scale10 = 1 + 0.34 * 9;
     expect(f10Boss).toEqual({
-      maxHp: Math.round(320 * 1.15 * scale10 * 1.46),
-      atk: Math.round(30 * scale10 * 1.46),
-      def: Math.round(13 * scale10 * 1.46),
+      maxHp: Math.round(320 * 1.15 * scale10 * 1.42),
+      atk: Math.round(30 * scale10 * 1.42),
+      def: Math.round(13 * scale10 * 1.42),
       spd: 11 + Math.floor(10 / 3),
     });
   });
@@ -165,14 +165,23 @@ describe('stats formulas', () => {
     expect(getDormCost([injuredHero], true)).toBe(0); // dormFreeVoucher
   });
 
-  it('computes Run Rank S-C accurately across dayCount boundaries (25, 26, 35, 36, 50, 51)', () => {
-    expect(computeRunRank(1)).toBe('S');
-    expect(computeRunRank(25)).toBe('S');
-    expect(computeRunRank(26)).toBe('A');
-    expect(computeRunRank(35)).toBe('A');
-    expect(computeRunRank(36)).toBe('B');
-    expect(computeRunRank(50)).toBe('B');
-    expect(computeRunRank(51)).toBe('C');
-    expect(computeRunRank(100)).toBe('C');
+  it('computes F10 Master Rank S-C accurately across dayCount and fallenCount boundaries', () => {
+    // S: <= 30 days AND <= 8 fallen
+    expect(computeRunRank(1, 0)).toBe('S');
+    expect(computeRunRank(30, 8)).toBe('S');
+    // Exceeding fallen limit drops S -> A or B
+    expect(computeRunRank(25, 9)).toBe('A');
+    expect(computeRunRank(30, 15)).toBe('A');
+    expect(computeRunRank(30, 16)).toBe('B');
+    // A: <= 40 days AND <= 15 fallen
+    expect(computeRunRank(31, 0)).toBe('A');
+    expect(computeRunRank(40, 15)).toBe('A');
+    expect(computeRunRank(40, 16)).toBe('B');
+    // B: <= 50 days (any fallen)
+    expect(computeRunRank(41, 0)).toBe('B');
+    expect(computeRunRank(50, 99)).toBe('B');
+    // C: > 50 days
+    expect(computeRunRank(51, 0)).toBe('C');
+    expect(computeRunRank(100, 20)).toBe('C');
   });
 });

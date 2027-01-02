@@ -1,8 +1,20 @@
 import { useEffect, useState } from 'react';
-import { Castle, Coins, Flame, FlaskConical, Gem, Skull, Volume2, VolumeX } from 'lucide-react';
+import {
+  Castle,
+  Coins,
+  Flame,
+  FlaskConical,
+  Gem,
+  HelpCircle,
+  Settings,
+  Skull,
+} from 'lucide-react';
+import { AscensionModal } from './components/AscensionModal';
 import { ExpeditionEventModal } from './components/ExpeditionEventModal';
+import { GuideModal } from './components/GuideModal';
 import { LobbyDramaModal } from './components/LobbyDramaModal';
-import { VictoryModal } from './components/VictoryModal';
+import { SettingsModal } from './components/SettingsModal';
+import { TitleScreen } from './components/TitleScreen';
 import { CombatArena } from './screens/CombatArena';
 import { FallenHall } from './screens/FallenHall';
 import { Lobby } from './screens/Lobby';
@@ -19,14 +31,22 @@ export function App() {
   const potions = useGameStore((s) => s.potions);
   const fallenCount = useGameStore((s) => s.fallenRoster.length);
   const soundEnabled = useGameStore((s) => s.settings.soundEnabled);
-  const updateSettings = useGameStore((s) => s.updateSettings);
+  const soundVolume = useGameStore((s) => s.settings.soundVolume ?? 100);
 
+  const [showTitleScreen, setShowTitleScreen] = useState(true);
   const [tab, setTab] = useState<Tab>('lobby');
-  const [victoryModalOpen, setVictoryModalOpen] = useState(false);
+  const [ascensionModalOpen, setAscensionModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   useEffect(() => {
     soundManager.setMuted(!soundEnabled);
-  }, [soundEnabled]);
+    soundManager.setVolume(soundVolume);
+  }, [soundEnabled, soundVolume]);
+
+  if (showTitleScreen) {
+    return <TitleScreen onEnter={() => setShowTitleScreen(false)} />;
+  }
 
   // Anti-F5 Combat Recovery: if combat is active in persisted state, render CombatArena directly.
   if (activeCombatState) {
@@ -34,54 +54,71 @@ export function App() {
       <CombatArena
         onFloor10Victory={() => {
           setTab('lobby');
-          setVictoryModalOpen(true);
+          setAscensionModalOpen(true);
         }}
       />
     );
   }
 
   return (
-    <div className="min-h-[100dvh] bg-[#0B0F19] text-slate-100">
+    <div className="min-h-[100dvh] overflow-x-clip bg-[#0B0F19] text-slate-100">
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#1B2230]/95 backdrop-blur-xs">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-5">
-          <div className="flex items-center gap-2">
-            <Castle className="h-5 w-5 text-[#C59B27]" />
-            <span className="text-sm font-extrabold tracking-wide text-slate-100 sm:text-base">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-2 sm:px-5 sm:py-2.5">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <Castle className="h-4 w-4 shrink-0 text-[#C59B27] sm:h-5 sm:w-5" />
+            <span className="truncate text-xs font-extrabold tracking-wide text-slate-100 sm:text-base">
               MASTER&apos;S SPIRE
             </span>
-            <span className="rounded bg-[#0B0F19] px-2 py-0.5 text-[11px] font-bold text-[#C59B27]">
+            <span className="shrink-0 rounded bg-[#0B0F19] px-1.5 py-0.5 text-[10px] font-bold text-[#C59B27] sm:px-2 sm:text-[11px]">
               HARI {dayCount}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-xs font-bold">
-            <span className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2.5 py-1 text-[#C59B27]">
-              <Coins className="h-3.5 w-3.5" />
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold sm:gap-2 sm:text-xs">
+            <span
+              className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2 py-1 text-[#C59B27] sm:px-2.5"
+              title="Gold"
+            >
+              <Coins className="h-3.5 w-3.5 shrink-0" />
               {resources.gold}
             </span>
-            <span className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2.5 py-1 text-sky-400">
-              <Gem className="h-3.5 w-3.5" />
+            <span
+              className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2 py-1 text-sky-400 sm:px-2.5"
+              title="Gems"
+            >
+              <Gem className="h-3.5 w-3.5 shrink-0" />
               {resources.gems}
             </span>
             <span
-              className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2.5 py-1 text-[#22C55E]"
+              className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F19] px-2 py-1 text-[#22C55E] sm:px-2.5"
               title="Stok Potion Combat"
             >
-              <FlaskConical className="h-3.5 w-3.5" />
+              <FlaskConical className="h-3.5 w-3.5 shrink-0" />
               {potions}
             </span>
             <button
               type="button"
-              onClick={() => updateSettings({ soundEnabled: !soundEnabled })}
-              className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded border border-slate-700 bg-[#0B0F19] text-slate-200 hover:border-slate-500"
-              aria-label={soundEnabled ? 'Mute audio' : 'Unmute audio'}
-              title={soundEnabled ? 'Audio Aktif (Klik untuk Mute)' : 'Audio Mute (Klik untuk Aktifkan)'}
+              onClick={() => {
+                soundManager.play('click');
+                setGuideOpen(true);
+              }}
+              className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded border border-[#C59B27]/60 bg-[#0B0F19] text-[#C59B27] transition hover:border-[#C59B27] hover:bg-[#C59B27]/15"
+              aria-label="Buka Kitab Master"
+              title="Kitab Master (Panduan Singkat)"
             >
-              {soundEnabled ? (
-                <Volume2 className="h-4 w-4 text-[#22C55E]" />
-              ) : (
-                <VolumeX className="h-4 w-4 text-slate-500" />
-              )}
+              <HelpCircle className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.play('click');
+                setSettingsOpen(true);
+              }}
+              className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded border border-slate-700 bg-[#0B0F19] text-slate-200 transition hover:border-slate-500 hover:text-white"
+              aria-label="Buka Pengaturan"
+              title="Pengaturan (Audio, Save & Reset)"
+            >
+              <Settings className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -137,13 +174,27 @@ export function App() {
 
       <main>
         {tab === 'lobby' && (
-          <Lobby onNavigate={setTab} onOpenVictory={() => setVictoryModalOpen(true)} />
+          <Lobby
+            onNavigate={setTab}
+            onOpenVictory={() => setAscensionModalOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
         )}
         {tab === 'roster' && <RosterSynthesis />}
         {tab === 'fallen' && <FallenHall />}
       </main>
 
-      <VictoryModal open={victoryModalOpen} onClose={() => setVictoryModalOpen(false)} />
+      <AscensionModal
+        open={ascensionModalOpen}
+        onClose={() => setAscensionModalOpen(false)}
+        onResetComplete={() => setTab('lobby')}
+      />
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onResetComplete={() => setTab('lobby')}
+      />
+      <GuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
       <ExpeditionEventModal />
       <LobbyDramaModal />
     </div>

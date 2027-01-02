@@ -67,7 +67,7 @@ export const synthesisTransferExp = (tumbal: Hero): number =>
   50 * tumbal.rarity + Math.floor(0.6 * totalCumulativeExp(tumbal.level, tumbal.exp));
 
 export const TIER_2_FLOOR_START = 6;
-export const TIER_2_STAT_MULT = 1.46;
+export const TIER_2_STAT_MULT = 1.42;
 export const BOSS_HP_MULT = 1.15;
 
 export function enemyScaling(floor: number, enemyClass: EnemyClass) {
@@ -176,6 +176,97 @@ export function canUseDorm(activeRoster: Hero[]): boolean {
   });
 }
 
+export interface DormMoraleRecoveryResult {
+  heroId: string;
+  heroName: string;
+  baseRecovery: number;
+  finalRecovery: number;
+  actualGain: number;
+  beforeMorale: number;
+  afterMorale: number;
+  reasons: string[];
+}
+
+const POSITIVE_DORM_TRAITS = new Set([
+  'Loyal',
+  'Tabah',
+  'Setia',
+  'Disiplin',
+  'Optimis',
+  'Tenang',
+]);
+const COWARD_DORM_TRAITS = new Set(['Penakut', 'Pengecut']);
+const STUBBORN_DORM_TRAITS = new Set(['Egois', 'Nekat']);
+
+export function isBarracksMourning(fallenRoster: Hero[], currentDay: number): boolean {
+  return fallenRoster.some(
+    (hero) =>
+      typeof hero.deathInfo?.day === 'number' &&
+      currentDay - hero.deathInfo.day >= 0 &&
+      currentDay - hero.deathInfo.day <= 1,
+  );
+}
+
+export function computeDormMoraleRecovery(
+  hero: Hero,
+  maxHp: number,
+  isMourning: boolean,
+): DormMoraleRecoveryResult {
+  const reasons: string[] = [];
+
+  const stubbornTrait = hero.traits.find((t) => STUBBORN_DORM_TRAITS.has(t));
+  const cowardTrait = hero.traits.find((t) => COWARD_DORM_TRAITS.has(t));
+  const positiveTrait = hero.traits.find((t) => POSITIVE_DORM_TRAITS.has(t));
+
+  let baseRecovery = 18;
+  if (stubbornTrait) {
+    baseRecovery = 10;
+    reasons.push(stubbornTrait);
+  } else if (cowardTrait) {
+    baseRecovery = 12;
+    reasons.push(cowardTrait);
+  } else if (positiveTrait) {
+    baseRecovery = 26;
+    reasons.push(positiveTrait);
+  }
+
+  let recovery = baseRecovery;
+
+  const hasFriction = (hero.frictionBattles ?? 0) > 0;
+  const isWounded = maxHp > 0 && hero.currentHp < maxHp * 0.5;
+  if (hasFriction || isWounded) {
+    recovery -= 5;
+    if (hasFriction) reasons.push('Friksi');
+    if (isWounded) reasons.push('Luka Berat');
+  }
+
+  const bondRuns = hero.partyBondRuns ?? 0;
+  if (bondRuns >= 7) {
+    recovery += 5;
+    reasons.push(bondRuns >= 12 ? 'Sumpah Darah' : 'Sejiwa');
+  }
+
+  if (isMourning) {
+    recovery = Math.floor(recovery * 0.5);
+    reasons.push('Berduka');
+  }
+
+  const finalRecovery = Math.max(5, recovery);
+  const afterMorale = Math.min(100, hero.morale + finalRecovery);
+  const actualGain = afterMorale - hero.morale;
+
+  return {
+    heroId: hero.id,
+    heroName: hero.name,
+    baseRecovery,
+    finalRecovery,
+    actualGain,
+    beforeMorale: hero.morale,
+    afterMorale,
+    reasons,
+  };
+}
+
 export function getDormCost(activeRoster: Hero[], useVoucher = false): number {
   if (useVoucher) return 0;
   const injuredCount = activeRoster.filter((hero) => {
@@ -189,9 +280,9 @@ export function getDormCost(activeRoster: Hero[], useVoucher = false): number {
 
 export type RunRank = 'S' | 'A' | 'B' | 'C';
 
-export function computeRunRank(dayCount: number): RunRank {
-  if (dayCount <= 25) return 'S';
-  if (dayCount <= 35) return 'A';
+export function computeRunRank(dayCount: number, fallenCount = 0): RunRank {
+  if (dayCount <= 30 && fallenCount <= 8) return 'S';
+  if (dayCount <= 40 && fallenCount <= 15) return 'A';
   if (dayCount <= 50) return 'B';
   return 'C';
 }

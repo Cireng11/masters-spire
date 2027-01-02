@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ARCHETYPE_BY_ID } from '../../data/archetypes';
-import { AWAKENING_PASSIVES } from '../../data/awakenings';
+import { AWAKENING_PASSIVES, getAwakeningPassive } from '../../data/awakenings';
 import { getUnique3StarPassive } from '../../data/passives';
 import { useGameStore } from '../../store/useGameStore';
 import type { ActiveCombatState, EquipmentItem, Hero } from '../../types';
 import { decodeSave, encodeSave } from '../../utils/saveCodec';
-import { initCombatState, stepCombat } from '../combatEngine';
+import { initCombatState, issueMasterCommand, stepCombat } from '../combatEngine';
 import {
   buildBrawlEvent,
   buildStrikeEvent,
@@ -217,8 +217,8 @@ describe('Update v1.2 Tahap 2: Death Awakening (2.5% murni hoki, no pity, modula
     enemy.gauge = 100;
     enemy.atk = 500;
 
-    // pickWeightedAlly(0.1), variance(0.5), crit(0.99), deathAwakening(0.01 < 0.025), passiveRoll(0.5 -> phantom_tempo)
-    const afterAwaken = stepCombat(state, seqRng([0.1, 0.5, 0.99, 0.01, 0.5]));
+    // pickWeightedAlly(0.1), variance(0.5), crit(0.99), deathAwakening(0.01 < 0.025), passiveRoll(0.25 -> index 2: phantom_tempo)
+    const afterAwaken = stepCombat(state, seqRng([0.1, 0.5, 0.99, 0.01, 0.25]));
     const awakened = afterAwaken.units.find((u) => u.id === 'h1')!;
 
     expect(awakened.alive).toBe(true);
@@ -322,6 +322,275 @@ describe('Update v1.2 Tahap 2: Death Awakening (2.5% murni hoki, no pity, modula
     const afterSc = stepCombat(scState, () => 0.5);
     expect(afterSc.cp).toBe(2);
     expect(afterSc.units.find((u) => u.id === 'sc')!.currentHp).toBeGreaterThan(scUnit.currentHp);
+  });
+
+  it('memiliki tepat 10 pasif Awakening modular lengkap dengan nama & deskripsi', () => {
+    expect(AWAKENING_PASSIVES).toHaveLength(10);
+    for (const p of AWAKENING_PASSIVES) {
+      expect(p.id.length).toBeGreaterThan(0);
+      expect(p.name.length).toBeGreaterThan(0);
+      expect(p.shortDesc.length).toBeGreaterThan(0);
+      expect(p.description.length).toBeGreaterThan(0);
+      expect(getAwakeningPassive(p.id)).toEqual(p);
+    }
+  });
+
+  it('Abyssal Executioner: mengabaikan 35% DEF dan +60% damage akhir jika HP target < 35%', () => {
+    const plain = makeHero({ id: 'p1', archetypeId: 'footman', level: 8, isAwakened: true, awakeningPassiveId: 'spires_chosen' });
+    const exec = makeHero({ id: 'ex1', archetypeId: 'footman', level: 8, isAwakened: true, awakeningPassiveId: 'abyssal_executioner' });
+
+    const sPlain = initCombatState(1, [plain], true);
+    const sExecHigh = initCombatState(1, [exec], true);
+    const sExecLow = initCombatState(1, [exec], true);
+
+    for (const [s, allyId, enemyHp] of [
+      [sPlain, 'p1', 500],
+      [sExecHigh, 'ex1', 500],
+      [sExecLow, 'ex1', 150], // 30% of 500 (< 35%)
+    ] as const) {
+      const a = s.units.find((u) => u.id === allyId)!;
+      a.gauge = 100;
+      a.atk = 100;
+      const e = s.units.find((u) => u.side === 'ENEMY')!;
+      e.maxHp = 500;
+      e.currentHp = enemyHp;
+      e.def = 100;
+      e.gauge = 0;
+      for (const other of s.units.filter((u) => u.side === 'ENEMY' && u.id !== e.id)) {
+        other.alive = false;
+        other.currentHp = 0;
+      }
+    }
+
+    const rPlain = stepCombat(sPlain, seqRng([0.5, 0.99]));
+    const rExecHigh = stepCombat(sExecHigh, seqRng([0.5, 0.99]));
+    const rExecLow = stepCombat(sExecLow, seqRng([0.5, 0.99]));
+
+    const dmgPlain = 500 - rPlain.units.find((u) => u.side === 'ENEMY' && u.maxHp === 500)!.currentHp;
+    const dmgExecHigh = 500 - rExecHigh.units.find((u) => u.side === 'ENEMY' && u.maxHp === 500)!.currentHp;
+    const dmgExecLow = 150 - rExecLow.units.find((u) => u.side === 'ENEMY' && u.maxHp === 500)!.currentHp;
+
+    // 35% DEF ignore increases damage even above 35% HP
+    expect(dmgExecHigh).toBeGreaterThan(dmgPlain);
+    // Below 35% HP adds +60% final damage
+    expect(dmgExecLow).toBe(Math.round(dmgExecHigh * 1.6));
+  });
+
+  it('Iron Retribution: memantulkan 35% DMG tanpa loop & menumpuk +5% DEF hingga maks 5 stack', () => {
+    const hero = makeHero({
+      id: 'ir1',
+      archetypeId: 'footman',
+      level: 8,
+      isAwakened: true,
+      awakeningPassiveId: 'iron_retribution',
+    });
+    let state = initCombatState(1, [hero], true);
+    const ally = state.units.find((u) => u.id === 'ir1')!;
+    ally.maxHp = 2000;
+    ally.currentHp = 2000;
+    ally.def = 40;
+
+    const enemy = state.units.find((u) => u.side === 'ENEMY')!;
+    enemy.maxHp = 2000;
+    enemy.currentHp = 2000;
+    enemy.atk = 100;
+
+    // Simulate 6 direct enemy attacks; stacks must cap at 5 and reflect 35% each time without infinite loop
+    let totalReflected = 0;
+    for (let i = 0; i < 6; i++) {
+      state.units.find((u) => u.id === 'ir1')!.gauge = 0;
+      const e = state.units.find((u) => u.id === enemy.id)!;
+      e.gauge = 100;
+      const hpBeforeAlly = state.units.find((u) => u.id === 'ir1')!.currentHp;
+      const hpBeforeEnemy = e.currentHp;
+
+      state = stepCombat(state, seqRng([0.1, 0.5, 0.99]));
+
+      const dmgTaken = hpBeforeAlly - state.units.find((u) => u.id === 'ir1')!.currentHp;
+      const reflected = hpBeforeEnemy - state.units.find((u) => u.id === enemy.id)!.currentHp;
+      expect(reflected).toBe(Math.max(1, Math.round(dmgTaken * 0.35)));
+      totalReflected += reflected;
+    }
+
+    expect(totalReflected).toBeGreaterThan(0);
+    expect(state.units.find((u) => u.id === 'ir1')!.ironRetributionStacks).toBe(5);
+    expect(state.logs.some((l) => l.text.includes('Iron Retribution'))).toBe(true);
+  });
+
+  it('Scarlet Reaper: 35% Crit (1.75×), pulih 20% Max HP tiap kill, dan maks 1 aksi bonus per giliran (anti-loop)', () => {
+    const hero = makeHero({
+      id: 'sr1',
+      archetypeId: 'footman',
+      level: 8,
+      isAwakened: true,
+      awakeningPassiveId: 'scarlet_reaper',
+    });
+    const state = initCombatState(1, [hero], true);
+    const ally = state.units.find((u) => u.id === 'sr1')!;
+    ally.maxHp = 500;
+    ally.currentHp = 200;
+    ally.atk = 100;
+    ally.gauge = 100;
+
+    // Floor 1 has 3 Slimes — set all 3 to 1 HP!
+    // Primary action kills Slime #1, triggers max 1 bonus action killing Slime #2, Slime #3 MUST remain alive (anti-loop!)
+    const enemies = state.units.filter((u) => u.side === 'ENEMY');
+    expect(enemies.length).toBeGreaterThanOrEqual(3);
+    for (const e of enemies) {
+      e.currentHp = 1;
+      e.gauge = 0;
+    }
+
+    // variance 0.5, crit roll 0.30 (< 0.35 -> CRIT 1.75x!), then bonus attack variance 0.5, crit 0.30
+    const after = stepCombat(state, seqRng([0.5, 0.3, 0.5, 0.3]));
+    const aliveEnemies = after.units.filter((u) => u.side === 'ENEMY' && u.alive);
+    const allyAfter = after.units.find((u) => u.id === 'sr1')!;
+
+    expect(enemies.length - aliveEnemies.length).toBe(2); // 1 primary + max 1 bonus kill
+    expect(allyAfter.killsInCombat).toBe(2);
+    expect(allyAfter.currentHp).toBe(400); // 200 + 100 (20%) + 100 (20%)
+    expect(after.logs.some((l) => l.text.includes('(CRIT!)'))).toBe(true);
+    expect(after.logs.some((l) => l.text.includes('aksi serangan bonus instan'))).toBe(true);
+  });
+
+  it("Martyr's Vow: aura +15% ATK/+10% DEF untuk sekutu lain, dan saat gugur pulih +40% HP, Morale 100, +3 CP", () => {
+    const martyr = makeHero({
+      id: 'mv1',
+      archetypeId: 'footman',
+      level: 5,
+      isAwakened: true,
+      awakeningPassiveId: 'martyrs_vow',
+    });
+    const partner = makeHero({ id: 'mv2', archetypeId: 'footman', level: 5, morale: 40 });
+
+    const withMartyr = initCombatState(1, [martyr, partner], true);
+    const withoutMartyr = initCombatState(1, [partner], true);
+
+    for (const s of [withMartyr, withoutMartyr]) {
+      for (const u of s.units) u.gauge = 0;
+      const p = s.units.find((u) => u.id === 'mv2')!;
+      p.gauge = 100;
+      p.atk = 100;
+      const e = s.units.find((u) => u.side === 'ENEMY')!;
+      e.maxHp = 500;
+      e.currentHp = 500;
+      e.def = 20;
+    }
+
+    const rWith = stepCombat(withMartyr, seqRng([0.5, 0.99]));
+    const rWithout = stepCombat(withoutMartyr, seqRng([0.5, 0.99]));
+    const dmgWithAura = 500 - rWith.units.find((u) => u.side === 'ENEMY' && u.maxHp === 500)!.currentHp;
+    const dmgWithoutAura = 500 - rWithout.units.find((u) => u.side === 'ENEMY' && u.maxHp === 500)!.currentHp;
+    expect(dmgWithAura).toBeGreaterThan(dmgWithoutAura);
+
+    // Now test Martyr's Vow on-death trigger
+    const deathState = initCombatState(1, [martyr, partner], true);
+    deathState.cp = 0;
+    const mUnit = deathState.units.find((u) => u.id === 'mv1')!;
+    const pUnit = deathState.units.find((u) => u.id === 'mv2')!;
+    mUnit.currentHp = 1;
+    mUnit.gauge = 0;
+    pUnit.maxHp = 200;
+    pUnit.currentHp = 50;
+    pUnit.morale = 30;
+    pUnit.gauge = 0;
+
+    const enemy = deathState.units.find((u) => u.side === 'ENEMY')!;
+    enemy.gauge = 100;
+    enemy.atk = 500;
+
+    // pickWeightedAlly(0.01 -> mv1), variance(0.5), crit(0.99)
+    const afterDeath = stepCombat(deathState, seqRng([0.01, 0.5, 0.99]));
+    expect(afterDeath.units.find((u) => u.id === 'mv1')!.alive).toBe(false);
+    const pAfter = afterDeath.units.find((u) => u.id === 'mv2')!;
+    expect(pAfter.currentHp).toBe(130); // 50 + 40% of 200 (80)
+    expect(pAfter.morale).toBe(100);
+    expect(afterDeath.cp).toBe(3); // +3 CP capped at MAX_CP (3)
+    expect(afterDeath.logs.some((l) => l.text.includes("menggenapi Martyr's Vow"))).toBe(true);
+  });
+
+  it('Chrono Breaker: log bonus CP awal battle & buff +25% ATK / +20% SPD 3 aksi setelah Master Command', () => {
+    const hero = makeHero({
+      id: 'cb1',
+      archetypeId: 'footman',
+      level: 5,
+      isAwakened: true,
+      awakeningPassiveId: 'chrono_breaker',
+    });
+    const state = initCombatState(1, [hero], true);
+    expect(state.cp).toBe(3);
+    expect(state.logs.some((l) => l.text.includes('Chrono Breaker'))).toBe(true);
+
+    const enemy = state.units.find((u) => u.side === 'ENEMY')!;
+    enemy.maxHp = 1000;
+    enemy.currentHp = 1000;
+
+    const cmd = issueMasterCommand(state, { type: 'FOCUS', targetId: enemy.id });
+    expect(cmd.ok).toBe(true);
+    if (!cmd.ok) return;
+
+    const buffed = cmd.state.units.find((u) => u.id === 'cb1')!;
+    expect(buffed.chronoBuffActionsLeft).toBe(3);
+
+    // Execute 1 own action -> decrements to 2
+    buffed.gauge = 100;
+    for (const e of cmd.state.units.filter((u) => u.side === 'ENEMY')) e.gauge = 0;
+    const after1 = stepCombat(cmd.state, seqRng([0.5, 0.99]));
+    expect(after1.units.find((u) => u.id === 'cb1')!.chronoBuffActionsLeft).toBe(2);
+  });
+
+  it('Titan Slayer: +45% DMG + 4% Max HP (maks 2.5× ATK) ke Boss/HP lebih besar & kebal penalti Morale rendah', () => {
+    const titan = makeHero({
+      id: 'ts1',
+      archetypeId: 'footman',
+      level: 5,
+      morale: 5, // Panik zone (< 15): normally -20% ATK & 20% skip chance
+      isAwakened: true,
+      awakeningPassiveId: 'titan_slayer',
+    });
+    const normal = makeHero({
+      id: 'nm1',
+      archetypeId: 'footman',
+      level: 5,
+      morale: 5,
+      isAwakened: true,
+      awakeningPassiveId: 'spires_chosen',
+    });
+
+    const sTitan = initCombatState(5, [titan], true); // Floor 5 has Boss
+    const sNormal = initCombatState(5, [normal], true);
+
+    for (const [s, allyId] of [
+      [sTitan, 'ts1'],
+      [sNormal, 'nm1'],
+    ] as const) {
+      const a = s.units.find((u) => u.id === allyId)!;
+      a.gauge = 100;
+      a.atk = 100;
+      a.maxHp = 200;
+      a.currentHp = 200;
+      const boss = s.units.find((u) => u.role === 'BOSS')!;
+      boss.maxHp = 10000; // 4% = 400, capped at 2.5x ATK = 250!
+      boss.currentHp = 10000;
+      boss.def = 20;
+      boss.gauge = 0;
+      // Disable non-boss enemies so both hit the Boss
+      for (const e of s.units.filter((u) => u.side === 'ENEMY' && u.role !== 'BOSS')) {
+        e.alive = false;
+        e.currentHp = 0;
+      }
+    }
+
+    // Even with rng = 0.01 (would trigger 20% Panik skip), Titan Slayer does NOT skip!
+    const rTitan = stepCombat(sTitan, seqRng([0.5, 0.99]));
+    const rNormalSkip = stepCombat(sNormal, seqRng([0.01]));
+    expect(rNormalSkip.logs.some((l) => l.text.includes('Panik dan gagal bertindak'))).toBe(true);
+
+    // Compare damage against Boss:
+    // Titan Slayer: raw = 100 - 10 = 90; variance(0.5) = 1.0 -> 90; * 1.45 = 131; + min(250, 400) = 381!
+    const bossAfterTitan = rTitan.units.find((u) => u.role === 'BOSS')!;
+    const titanDmg = 10000 - bossAfterTitan.currentHp;
+    expect(titanDmg).toBe(Math.round(90 * 1.45) + 250);
   });
 });
 

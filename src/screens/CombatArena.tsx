@@ -29,6 +29,7 @@ import { resolveDialogue, type ResolvedDialogue } from '../engine/dialogueEngine
 import { computeRunRank, floorExpPerHero } from '../engine/stats';
 import { useGameStore } from '../store/useGameStore';
 import type { CombatUnitSnapshot, Hero, Role } from '../types';
+import { getCombatTickDelayMs } from '../utils/preferences';
 import { soundManager } from '../utils/soundManager';
 
 type TargetMode = null | 'FOCUS' | 'POTION';
@@ -92,6 +93,7 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
   const combat = useGameStore((s) => s.activeCombatState);
   const dayCount = useGameStore((s) => s.dayCount);
   const activeRoster = useGameStore((s) => s.activeRoster);
+  const fallenRosterCount = useGameStore((s) => s.fallenRoster.length);
   const potions = useGameStore((s) => s.potions);
   const settings = useGameStore((s) => s.settings);
   const stepCombatAction = useGameStore((s) => s.stepCombatAction);
@@ -357,7 +359,7 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
   // Semi-auto combat loop
   useEffect(() => {
     if (!combat || !isOngoing || paused || targetMode !== null || retreatOpen) return;
-    const delayMs = settings.combatSpeed === 2 ? 420 : 850;
+    const delayMs = getCombatTickDelayMs(settings.combatSpeed);
     const id = window.setInterval(() => {
       stepCombatAction();
     }, delayMs);
@@ -506,9 +508,19 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
           <button
             type="button"
             onClick={toggleSpeed}
-            className="min-h-[34px] rounded border border-slate-600 bg-[#0B0F19] px-2.5 text-xs font-bold text-[#C59B27] hover:border-[#C59B27]"
+            aria-label={`Kecepatan Combat ${settings.combatSpeed}×`}
+            title={
+              settings.combatSpeed === 2
+                ? 'Speed 2× Aktif (Klik untuk 1×)'
+                : 'Speed 1× Normal (Klik untuk 2×)'
+            }
+            className={`min-h-[34px] min-w-[38px] rounded border px-2.5 text-xs font-extrabold transition ${
+              settings.combatSpeed === 2
+                ? 'border-[#C59B27] bg-[#C59B27]/20 text-[#C59B27] shadow-[0_0_10px_rgba(197,155,39,0.25)]'
+                : 'border-slate-600 bg-[#0B0F19] text-slate-200 hover:border-[#C59B27] hover:text-[#C59B27]'
+            }`}
           >
-            {settings.combatSpeed}x
+            {settings.combatSpeed}×
           </button>
           <button
             type="button"
@@ -896,6 +908,16 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                         🩸 +{(ally.bloodlustStacks ?? 0) * 15}% ATK
                       </span>
                     )}
+                    {(ally.ironRetributionStacks ?? 0) > 0 && (
+                      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                        🛡️ +{(ally.ironRetributionStacks ?? 0) * 5}% DEF
+                      </span>
+                    )}
+                    {(ally.chronoBuffActionsLeft ?? 0) > 0 && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                        ⏱️ CHRONO ({ally.chronoBuffActionsLeft})
+                      </span>
+                    )}
                     {awakeningPassive && (
                       <span
                         className="rounded border border-fuchsia-400/50 bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200"
@@ -1163,8 +1185,9 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                 )}
                 {!expeditionZone && combat.floor === 10 && (
                   <div className="rounded bg-[#C59B27]/20 px-2 py-1 font-bold text-[#C59B27]">
-                    MENARA SELESAI! Rank Efisiensi (Hari {dayCount}):{' '}
-                    {computeRunRank(dayCount)}
+                    MENARA SELESAI! Rank Master (Hari {dayCount},{' '}
+                    {fallenRosterCount + fallenAllies.length} Gugur):{' '}
+                    {computeRunRank(dayCount, fallenRosterCount + fallenAllies.length)}
                   </div>
                 )}
               </div>
@@ -1287,15 +1310,16 @@ export function CombatArena({ onFloor10Victory }: CombatArenaProps = {}) {
                   res.ok &&
                   !res.summary.expeditionZoneId &&
                   res.summary.status === 'VICTORY' &&
-                  res.summary.floor === 10
+                  res.summary.floor === 10 &&
+                  res.summary.isFirstClear
                 ) {
                   onFloor10Victory?.();
                 }
               }}
               className="mt-4 min-h-[44px] w-full rounded bg-[#C59B27] px-4 py-2.5 text-sm font-bold text-[#0B0F19] hover:bg-[#d8ad31]"
             >
-              {!expeditionZone && isVictory && combat.floor === 10
-                ? 'Lihat Ringkasan Kemenangan'
+              {!expeditionZone && isVictory && combat.floor === 10 && combat.isFirstClear
+                ? 'Buka Ascension Chronicle'
                 : 'Kembali ke Lobby'}
             </button>
           </div>

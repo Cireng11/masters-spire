@@ -39,6 +39,48 @@ export const AWAKENING_PASSIVES: AwakeningPassiveDefinition[] = [
     description:
       '-20% semua damage masuk, pulih 5% Max HP tiap aksinya sendiri, dan +1 CP setiap 4 aksinya sendiri.',
   },
+  {
+    id: 'abyssal_executioner',
+    name: 'Abyssal Executioner',
+    shortDesc: 'Tembus 35% DEF; +60% DMG ke target dengan HP < 35%.',
+    description:
+      'Serangan mengabaikan 35% DEF target. Jika HP target saat ini < 35% Max HP, damage akhir naik +60%.',
+  },
+  {
+    id: 'iron_retribution',
+    name: 'Iron Retribution',
+    shortDesc: 'Pantulkan 35% DMG masuk & +5% DEF per hit (maks +25% DEF).',
+    description:
+      'Setiap kali menerima serangan langsung dari musuh, memantulkan 35% damage masuk ke penyerang dan menambah +5% DEF sampai akhir battle (maks 5 stack = +25% DEF).',
+  },
+  {
+    id: 'scarlet_reaper',
+    name: 'Scarlet Reaper',
+    shortDesc: '35% Crit (1.75× DMG); tiap kill pulih 20% HP & 1 aksi bonus.',
+    description:
+      'Memiliki 35% peluang serangan kritikal (1.75× damage). Setiap kali membunuh musuh, memulihkan 20% Max HP diri sendiri dan memicu 1 aksi serangan bonus instan (maks 1×/giliran).',
+  },
+  {
+    id: 'martyrs_vow',
+    name: "Martyr's Vow",
+    shortDesc: 'Aura sekutu +15% ATK/+10% DEF; saat gugur: +40% HP, Morale 100, +3 CP.',
+    description:
+      'Selama hidup di battle, semua sekutu lain mendapat +15% ATK dan +10% DEF. Jika gugur dalam battle, seluruh sekutu hidup pulih 40% Max HP, Morale jadi 100, dan Master mendapat +3 CP.',
+  },
+  {
+    id: 'chrono_breaker',
+    name: 'Chrono Breaker',
+    shortDesc: '+2 CP awal battle; tiap Command Master: +25% ATK & +20% SPD (3 aksi).',
+    description:
+      'Di awal setiap battle, Master mendapat bonus +2 CP (tidak melebihi maks CP). Setiap kali Master mengaktifkan Command (Fokus, Bertahan, atau Potion), mendapat +25% ATK dan +20% SPD selama 3 aksinya sendiri.',
+  },
+  {
+    id: 'titan_slayer',
+    name: 'Titan Slayer',
+    shortDesc: '+45% DMG & +4% Max HP musuh ke Boss/Anomali/HP lebih besar; kebal penalti Morale.',
+    description:
+      'Saat menyerang Boss, Hidden Anomaly, atau musuh dengan Max HP lebih besar, damage naik +45% + bonus 4% Max HP target (maks 2.5× ATK). Kebal terhadap penalti stat dari Morale rendah.',
+  },
 ];
 
 export const AWAKENING_PASSIVE_BY_ID: Record<string, AwakeningPassiveDefinition> =

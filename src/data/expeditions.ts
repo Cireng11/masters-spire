@@ -113,7 +113,7 @@ export function rollExpeditionDrop(
   return null;
 }
 
-export const EXPEDITION_POTION_DROP_CHANCE = 0.25;
+export const EXPEDITION_POTION_DROP_CHANCE = 0.3;
 
 export function rollExpeditionPotions(rng: () => number = Math.random): number {
   return rng() < EXPEDITION_POTION_DROP_CHANCE ? rollRangeInt(1, 2, rng) : 0;

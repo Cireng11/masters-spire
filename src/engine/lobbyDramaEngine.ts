@@ -10,11 +10,14 @@ import {
   type Parties,
 } from '../types';
 import { rollFallenEquipmentFates } from './combatEngine';
+import { simulateLobbyDuel } from './lobbyDuel';
 import { applyExpToHero, computeHeroStats, getTraitStatMult, isHeroOnStrike } from './stats';
 
 export const BRAWL_BRIBE_COST = 100;
 export const STRIKE_BRIBE_COST = 120;
 export const DRAMA_MIN_DAY = 3;
+export const SUDDEN_INCIDENT_CHANCE = 0.12;
+export const SUDDEN_DEATH_DUEL_CHANCE = 0.25;
 
 const VOLATILE_TRAITS = new Set(['Egois', 'Nekat']);
 const COWARD_TRAITS = new Set(['Penakut', 'Pengecut']);
@@ -34,6 +37,18 @@ function getHeroMaxHp(hero: Hero): number {
 
 export function hasVolatileTrait(hero: Pick<Hero, 'traits'>): boolean {
   return hero.traits.some((t) => VOLATILE_TRAITS.has(t));
+}
+
+export function findSuddenIncidentInstigators(activeRoster: Hero[]): Hero[] {
+  const alive = activeRoster.filter((h) => h.status === 'ALIVE');
+  if (alive.length < 2) return [];
+  return alive
+    .filter((h) => (hasVolatileTrait(h) && h.morale < 40) || h.morale < 25)
+    .sort((a, b) => a.morale - b.morale);
+}
+
+export function getSuddenIncidentTriggerChance(activeRoster: Hero[]): number {
+  return findSuddenIncidentInstigators(activeRoster).length > 0 ? SUDDEN_INCIDENT_CHANCE : 0;
 }
 
 export function getLobbyDramaTriggerChance(activeRoster: Hero[]): number {
@@ -132,6 +147,206 @@ export function buildStrikeEvent(
         ? `${names} (dipimpin ${leader.name}) menolak perintah ekspedisi hari ini karena kelelahan mental dan moral yang rendah.`
         : `${leader.name} (Morale ${leader.morale}) menolak berangkat ke Menara hari ini dan menuntut istirahat atau kompensasi.`,
     outcome: null,
+  };
+}
+
+export function maybeTriggerSuddenLobbyIncident(
+  state: GameState,
+  rng: () => number = Math.random,
+): { nextState: GameState; event: LobbyDramaEvent | null } {
+  if (state.dayCount < DRAMA_MIN_DAY) return { nextState: state, event: null };
+  if (state.pendingLobbyEvent || state.activeCombatState || state.activeExpeditionEvent) {
+    return { nextState: state, event: null };
+  }
+
+  const instigators = findSuddenIncidentInstigators(state.activeRoster);
+  if (instigators.length === 0) return { nextState: state, event: null };
+  if (rng() >= SUDDEN_INCIDENT_CHANCE) return { nextState: state, event: null };
+
+  const alive = state.activeRoster.filter((h) => h.status === 'ALIVE');
+  const instigator = instigators[0];
+  const others = alive.filter((h) => h.id !== instigator.id);
+  if (others.length === 0) return { nextState: state, event: null };
+
+  const target = others[Math.min(others.length - 1, Math.floor(rng() * others.length))];
+  const isLethal = rng() < SUDDEN_DEATH_DUEL_CHANCE;
+
+  const duel = simulateLobbyDuel(instigator, target, {
+    isLethal,
+    rng,
+    proceduralTraits: state.proceduralTraits,
+  });
+
+  if (!isLethal) {
+    const nextRoster = state.activeRoster.map((h) => {
+      if (h.id === instigator.id) {
+        return {
+          ...h,
+          currentHp: Math.max(1, duel.instigatorFinalHp),
+          morale: Math.max(0, h.morale - 15),
+        };
+      }
+      if (h.id === target.id) {
+        return {
+          ...h,
+          currentHp: Math.max(1, duel.targetFinalHp),
+          morale: Math.max(0, h.morale - 15),
+        };
+      }
+      return h;
+    });
+
+    const outcome: LobbyDramaOutcome = {
+      option: 1,
+      title: 'Keributan Semalam Usai',
+      description: `Saat Master lengah, ${instigator.name} dan ${target.name} terlibat baku hantam sungguhan selama ${duel.roundsPlayed} ronde sebelum terhenti. Keduanya menderita luka asli hasil duel dan kehilangan -15 Morale.`,
+      summaryTags: [
+        `${instigator.name}: ${Math.max(1, duel.instigatorFinalHp)}/${duel.instigatorMaxHp} HP, -15 Morale`,
+        `${target.name}: ${Math.max(1, duel.targetFinalHp)}/${duel.targetMaxHp} HP, -15 Morale`,
+      ],
+    };
+
+    const event: LobbyDramaEvent = {
+      id: nextDramaId(rng),
+      type: 'sudden_brawl',
+      day: state.dayCount,
+      instigatorId: instigator.id,
+      targetId: target.id,
+      affectedHeroIds: [instigator.id, target.id],
+      title: 'Keributan Semalam di Lobi!',
+      description: `Insiden mendadak terjadi saat Master lengah — ${instigator.name} (Morale ${instigator.morale}) langsung menyerang ${target.name} tanpa sempat dicegah!`,
+      isSudden: true,
+      duelChronicle: duel.chronicle,
+      canSuspendInstigator: true,
+      instigatorSuspended: false,
+      outcome,
+    };
+
+    return {
+      event,
+      nextState: {
+        ...state,
+        activeRoster: nextRoster,
+        pendingLobbyEvent: event,
+      },
+    };
+  }
+
+  // Variant B: Duel Maut Semalam (25%) — permadeath for loser
+  const winnerHero = duel.winnerId === instigator.id ? instigator : target;
+  const loserHero = duel.loserId === instigator.id ? instigator : target;
+  const winnerFinalHp = Math.max(
+    1,
+    duel.winnerId === instigator.id ? duel.instigatorFinalHp : duel.targetFinalHp,
+  );
+  const winnerMaxHp =
+    duel.winnerId === instigator.id ? duel.instigatorMaxHp : duel.targetMaxHp;
+
+  const { fallenHero, equipmentFates, savedItems } = killHeroInLobby(
+    state,
+    loserHero,
+    winnerHero.name,
+    'Duel Maut Semalam',
+    rng,
+  );
+
+  const nextRoster = state.activeRoster
+    .filter((h) => h.id !== loserHero.id)
+    .map((h) =>
+      h.id === winnerHero.id
+        ? {
+            ...h,
+            currentHp: winnerFinalHp,
+            morale: Math.max(0, h.morale - 15),
+          }
+        : h,
+    );
+
+  const nextParties: Parties = {
+    1: state.parties[1].filter((id) => id !== loserHero.id),
+    2: state.parties[2].filter((id) => id !== loserHero.id),
+  };
+
+  const outcome: LobbyDramaOutcome = {
+    option: 3,
+    title: 'Duel Maut Semalam!',
+    description: `Tragedi berdarah terjadi saat Master lengah! ${instigator.name} dan ${target.name} bertarung sampai mati selama ${duel.roundsPlayed} ronde. ${loserHero.name} TEWAS PERMANEN di tangan ${winnerHero.name} dan masuk ke Hall of the Fallen.`,
+    fallenHeroName: loserHero.name,
+    equipmentFates,
+    summaryTags: [
+      `☠️ ${loserHero.name} TEWAS PERMANEN`,
+      `${winnerHero.name}: ${winnerFinalHp}/${winnerMaxHp} HP, -15 Morale`,
+    ],
+  };
+
+  const event: LobbyDramaEvent = {
+    id: nextDramaId(rng),
+    type: 'sudden_duel',
+    day: state.dayCount,
+    instigatorId: instigator.id,
+    targetId: target.id,
+    affectedHeroIds: [instigator.id, target.id],
+    title: 'Duel Maut Semalam di Lobi!',
+    description: `Insiden fatal pecah tengah malam saat Master lengah! ${instigator.name} dan ${target.name} berduel sampai mati tanpa sempat dihentikan.`,
+    isSudden: true,
+    duelChronicle: duel.chronicle,
+    canSuspendInstigator: false,
+    outcome,
+  };
+
+  return {
+    event,
+    nextState: {
+      ...state,
+      activeRoster: nextRoster,
+      parties: nextParties,
+      fallenRoster: [...state.fallenRoster, fallenHero],
+      inventory: [...(state.inventory ?? []), ...savedItems],
+      pendingLobbyEvent: event,
+    },
+  };
+}
+
+export function triggerLobbyEventOnDayChange(
+  state: GameState,
+  rng: () => number = Math.random,
+): { nextState: GameState; event: LobbyDramaEvent | null } {
+  const sudden = maybeTriggerSuddenLobbyIncident(state, rng);
+  if (sudden.event) return sudden;
+
+  const drama = maybeTriggerLobbyDrama(state, rng);
+  if (!drama) return { nextState: state, event: null };
+  return {
+    event: drama,
+    nextState: {
+      ...state,
+      pendingLobbyEvent: drama,
+    },
+  };
+}
+
+export function suspendSuddenInstigator(state: GameState): {
+  ok: boolean;
+  reason?: string;
+  nextState: GameState;
+} {
+  const event = state.pendingLobbyEvent;
+  if (!event || event.type !== 'sudden_brawl') {
+    return { ok: false, reason: 'Tidak ada insiden Keributan Semalam yang aktif.', nextState: state };
+  }
+  const strikeUntil = state.dayCount + 1;
+  const nextRoster = state.activeRoster.map((h) =>
+    h.id === event.instigatorId && h.status === 'ALIVE'
+      ? { ...h, strikeUntilDay: strikeUntil }
+      : h,
+  );
+  return {
+    ok: true,
+    nextState: {
+      ...state,
+      activeRoster: nextRoster,
+      pendingLobbyEvent: null,
+    },
   };
 }
 

@@ -18,7 +18,15 @@ import { resolveDialogue } from '../engine/dialogueEngine';
 import { MAX_LEVEL, synthesisTransferExp } from '../engine/stats';
 import { MAX_SYNTH_BONUS_COUNT } from '../engine/synthesis';
 import { useGameStore } from '../store/useGameStore';
-import { getAllPartyHeroIds, type EquipmentSlot, type Hero, type PartyId, type Rarity, type Role } from '../types';
+import {
+  getAllPartyHeroIds,
+  type EquipmentSlot,
+  type Hero,
+  type NewcomerRejectionInfo,
+  type PartyId,
+  type Rarity,
+  type Role,
+} from '../types';
 import { soundManager } from '../utils/soundManager';
 
 const ROLES: Array<'ALL' | Role> = ['ALL', 'TANK', 'WARRIOR', 'RANGER', 'MAGE', 'HEALER'];
@@ -31,6 +39,7 @@ export function RosterSynthesis() {
   const resources = useGameStore((s) => s.resources);
   const inventory = useGameStore((s) => s.inventory ?? []);
   const assignToParty = useGameStore((s) => s.assignToParty);
+  const forceAssignToParty = useGameStore((s) => s.forceAssignToParty);
   const removeFromParty = useGameStore((s) => s.removeFromParty);
   const synthesize = useGameStore((s) => s.synthesize);
   const equipItem = useGameStore((s) => s.equipItem);
@@ -46,6 +55,7 @@ export function RosterSynthesis() {
   const [equipHeroId, setEquipHeroId] = useState<string>('');
   const [fodderIds, setFodderIds] = useState<string[]>([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pendingRejection, setPendingRejection] = useState<NewcomerRejectionInfo | null>(null);
   const [feedback, setFeedback] = useState<{
     text: string;
     dialogue?: string;
@@ -148,6 +158,11 @@ export function RosterSynthesis() {
   const handleAssignParty = (heroId: string, targetPartyId: PartyId) => {
     const res = assignToParty(heroId, targetPartyId);
     if (!res.ok) {
+      if (res.rejection) {
+        soundManager.play('hit');
+        setPendingRejection(res.rejection);
+        return;
+      }
       setFeedback({ text: res.reason, isErr: true });
       return;
     }
@@ -155,6 +170,28 @@ export function RosterSynthesis() {
     if (fodderIds.includes(heroId)) {
       setFodderIds((prev) => prev.filter((id) => id !== heroId));
     }
+  };
+
+  const handleForceAssignParty = () => {
+    if (!pendingRejection) return;
+    const res = forceAssignToParty(
+      pendingRejection.newcomerId,
+      pendingRejection.targetPartyId,
+      pendingRejection.rejectorId,
+    );
+    const info = pendingRejection;
+    setPendingRejection(null);
+    if (!res.ok) {
+      setFeedback({ text: res.reason, isErr: true });
+      return;
+    }
+    soundManager.play('command');
+    if (fodderIds.includes(info.newcomerId)) {
+      setFodderIds((prev) => prev.filter((id) => id !== info.newcomerId));
+    }
+    setFeedback({
+      text: `Otoritas Master! ${info.newcomerName} dipaksa masuk Party ${info.targetPartyId}. ${info.newcomerName} & ${info.rejectorName} terkena status FRIKSI (3 Battle).`,
+    });
   };
 
   const handleRemoveFromParty = (heroId: string) => {
@@ -950,6 +987,34 @@ export function RosterSynthesis() {
         confirmLabel={willPromote && nextRarity ? `⭐ Promote ke ${nextRarity}★` : 'Korbankan'}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={handleConfirmSynthesis}
+      />
+
+      <ConfirmModal
+        open={Boolean(pendingRejection)}
+        title="Penolakan Anggota Baru"
+        description={
+          pendingRejection
+            ? `⚠️ ${pendingRejection.rejectorName} menolak kehadiran ${pendingRejection.newcomerName} di Party ${pendingRejection.targetPartyId}!`
+            : ''
+        }
+        consequences={
+          pendingRejection
+            ? [
+                `Batalkan: ${pendingRejection.newcomerName} tetap di Cadangan tanpa penalti.`,
+                `Paksa Masuk (Otoritas Master): ${pendingRejection.newcomerName} masuk ke Party ${pendingRejection.targetPartyId} dengan Friksi (3 Battle): -15% ATK & -15% DEF.`,
+                `Veteran Penolak (${pendingRejection.rejectorName}): terkena Friksi (3 Battle): -10% ATK & langsung -10 Morale.`,
+                `Selesaikan 3 battle bersama party untuk menghapus Friksi dan mendapat +15 Morale (Mulai Saling Percaya).`,
+              ]
+            : []
+        }
+        confirmLabel="Paksa Masuk (Otoritas Master)"
+        cancelLabel="Batalkan"
+        singleStep
+        onCancel={() => {
+          soundManager.play('click');
+          setPendingRejection(null);
+        }}
+        onConfirm={handleForceAssignParty}
       />
     </div>
   );
